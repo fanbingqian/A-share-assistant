@@ -35,6 +35,18 @@ const DEFAULT_CONFIG = {
     valueTrapEnabled: true, // 价值陷阱过滤：低估值 + 盈利恶化 → 额外扣分
     stageWeights: true      // 分层权重：微盘/小盘/中盘/大盘使用不同的三组权重结构
   },
+  screener: {
+    // 三类/四类选股评分：横截面标准化（对标中证指数「百分比排名+线性转换」、qlib CSRankNorm）
+    method: 'percentile',   // 'percentile' 横截面标准化 | 'legacy' 原绝对阈值+固定权重（对照/回滚）
+    standardize: 'rank',    // 'rank' 秩百分位（ties 平均秩，A股常用）| 'zscore' MAD截断+z-score
+    weighting: 'equal',     // 'equal' 等权（业界主流、最稳健）| 'custom' 用 weights[kind][k]
+    weights: {},            // custom 权重，如 { trend: { ret5:0.4, hold:0.2, ... } }；未列出的因子仍按 1
+    winsorK: 3,             // MAD 去极值倍数：median ± k×1.4826×MAD
+    madScale: 1.4826,       // 正态下 MAD→σ 换算常数
+    minSample: 5,           // 横截面样本下限；低于此值标「样本不足」并回退绝对阈值，不用于分档/IC
+    tierCuts: [80, 50, 20],// 按本类内排名分位(%)切 A/B/C/D
+    zSigma: 3               // zscore 模式下 ±zSigma σ 映射到 0/100
+  },
   attention: {
     enabled: true,          // 个股关注度热度（东财人气榜 + 同花顺热榜）与个股舆情
     refreshMin: 5           // 热榜轮询间隔（分钟），非交易时段自动放宽 6 倍

@@ -982,6 +982,78 @@ score = clamp((beatScore/100) × 8 × leaderFactor × 0.5^(ageH/360), 0, 6)
 - **闭环归宿**：形态与指纹通过 `withStack()` 注入定格条目（`pickItemOf` 新增 `stackForm` / `stackFingerprint` 等字段）→ 复盘带出 → 经验库新增**第 7 维 `stack`**，按形态分组统计「共振组是否真跑赢同层基准」→ n≥8 出可证伪结论 → 人工审核。该维度 `observeOnly: true`，**只产出观察结论、不生成回流乘数**（已实测：approved 后规则库仍为 0 条）。
 - **实测（2026-11-18）**：18 只观察池中 16 只判「信号分歧」——涨停结构/板块强弱看多，但 L2 风格避险下微盘/小盘为资金流出方，多空信号真实冲突，被显式标注而非掩盖。
 
+### 5.11 三类 / 四类选股：横截面标准化评分（`server/screener-score.js`）
+
+> 本节与 5.2 的「观察池评分」是**两套独立代码、两套分数**：5.2 是 `stocks.js`（12 指标 + 舆情/外围修正，服务「当日观察池」），本节是 `screener.js`（趋势 / 低吸 / 打板 / 趋势突破 四类 + 原始三类 趋势 / 反弹 / 独立行情，服务「三类选股」页）。跨系统分数不可比。
+
+**为什么要改**：原实现用 `scoreRange(x, bad, good)` 把绝对数值按写死的阈值映射到 0–100，再由 `compose()` 按人工设定的权重加权。实测（2026-11-27 15:40）`trend-screen.json` 首条 5 个分项**全部 100 分**，53 只里 8 只满分、均值 84；阈值随大盘漂移（普涨日人人满分、熊市日全员低分）、无去极值/中性化、权重无依据、且这 6 类分数**从未进入 `ic.js` 的有效性检验**。
+
+**业内「目前常用的量化评分体系」到底指什么**（2026-11-28 调研，依据见下表）：核心不是某个神奇因子，而是**流水线**——去极值 → 缺失值 → 中性化 → 横截面标准化 → 单因子检验 → 加权合成 → 分档。理论谱系 CAPM → APT → Fama-French 3/5 因子 → Barra 风险模型；官方 A 股口径以中证指数编制方案为代表。
+
+| 依据 | 实测（2026-11-28 via `gh api`） | 本系统的取舍 |
+|---|---|---|
+| [microsoft/qlib](https://github.com/microsoft/qlib) | ★50,647 · MIT · 2026-11-04 活跃 | **采用** `CSRankNorm` / `CSZScoreNorm` 横截面标准化、Alpha158/360 因子库思路与 IC/RankIC 口径；**不采用** Python 栈与 ML 模型（零依赖 Node 冲突） |
+| [HKUDS/Vibe-Trading](https://github.com/HKUDS/Vibe-Trading) | ★39,132 · MIT · 2026-11-28 活跃 | **采用** Alpha Zoo（qlib158 / Alpha101 / GTJA191）的「公开公式工程化重实现」与 NaN 不静默填充约定；其 NOTICE 明确标注来源与许可证 |
+| [quantopian/alphalens](https://github.com/quantopian/alphalens) → [stefan-jansen/alphalens-reloaded](https://github.com/stefan-jansen/alphalens-reloaded) | ★4,528 / ★699 · Apache-2.0 · 原版停更于 2024-02，reloaded 仍维护 | **采用** 因子体检口径：IC / ICIR / 分层单调性 / 换手率（与 5.7 的 `ic.js` 同源） |
+| [中证指数编制方案](http://oss-ch.csindex.com.cn/static/html/csindex/public/uploads/indices/detail/files/zh_CN/931696hbook.pdf)（科技优势成长 50 / 消费优势成长 50 / A500 质量） | 官方方法文件 | **采用**「细分指标的**百分比排名**经简单平均并线性转换」为因子得分；先极值调整再算标准化 Z 值；金融 / 非金融分开算 |
+| 华泰金工《因子合成方法实证分析》、BigQuant / FactorHub 方法学文档 | 公开资料 | **采用** MAD 中位数去极值（中位数 ± 3×1.4826×MAD）、等权为基线、ICIR 滚动加权需滞后一期防未来函数 |
+| `mfzhang/20260303-Multi-factor-Model-for-Stock-Selection` | ★1 · 2026-03 · Python | 流程蓝本（去极值/中性化 → IC 评估 → G1~G5 分层 → 线性回归合成 → 扣费回测）；未直接引用代码 |
+| README 5.1 / 5.7 曾引用的 `SiD-array/StockView`（★1）、`SaChIn5419/stock-screener`（★0）、`muntazirabidi/stock-picker` | 个人民间仓库 | **不再作为「业界标准」依据**；仅保留其 R² 全负、价值陷阱、分阶段权重等具体论点，且明确标注为个人项目 |
+
+> **有效性的真实量级**：A 股 Rank IC 均值 > 0.03 才算有效、ICIR > 0.3 为佳；qlib 在 Alpha158 / CSI300 上主流模型 Rank IC 约 **0.03–0.05**（5.7 已引用）。任何「综合分 0.8 就能选出牛股」的说法都不成立——分数只能做**相对排序**，且必须事后用 IC 证伪。
+
+**改造后的流水线**（零依赖 Node，不动数据源、不动前端结构）：
+
+```
+judgeXxx 形态判定（保留，规则确定性可追溯）
+  → 输出 rawParts[{k,label,raw,dir,desc}]：原始指标，不是打完分的分
+  → screener-score.js 按「同一类 + 同一交易日 + 同一因子」收集横截面
+      ① MAD 去极值诊断：median ± 3×1.4826×MAD，记录边界与被截断数
+      ② 标准化：默认秩百分位（标准 percentile rank (rank+0.5)/n，ties 平均秩）
+         —— 刻意落在 (0,100) 开区间，不出现「绝对满分」；可选 zscore 模式
+      ③ 方向：dir=-1 翻转（如缩量程度、开板次数、追高风险、首封时间）
+      ④ 缺失：该分项不参与，按已知项权重折算，coverage 记录覆盖率，不用 0 填充
+      ⑤ 合成：默认等权（业界主流、最稳健）；weights[kind][k] 可配置
+      ⑥ 分档：按本类内总分排名分位切 A(前20%)/B(20–50%)/C(50–80%)/D(后20%)
+  → 覆盖 item.score / item.scoreParts（契约不变），保留 legacyScore/legacyParts 供对照
+```
+
+**样本不足显式标注**：横截面样本 < `minSample`（默认 5）时，百分位没有统计意义 → 标 `insufficient=true`、`tier=null`、**回退到原绝对阈值打分**并在 `scoring` 说明里写明「样本不足」，不编造分档、不用于 IC 检验。实测 2026-11-28：`hot` 仅 1 只、`rebound` 0 只，均正确回退。
+
+**实测新旧分布对比**（2026-11-28 真实刷新，120 只候选全抓、0 失败；旧基线存 `preview/data/screener-baseline/`）：
+
+| 类别 | 旧：满分 / 不同分 / 均值 / 标准差 | 新：满分 / 不同分 / 均值 / 标准差 | 分档 |
+|---|---|---|---|
+| 趋势 | 8 / 23 / 84.0 / 13.7（n=53） | **0 / 32 / 50.0 / 17.9**（n=48） | A10 B14 C14 D10 |
+| 低吸 | 0 / 9 / 65.1 / 13.7（n=10） | 0 / 7 / 50.1 / 16.8（n=7） | A2 B1 C2 D2 |
+| 打板 | 0 / 16 / 44.9 / 22.5（n=21） | 0 / 17 / 50.0 / 17.7（n=20） | A4 B6 C6 D4 |
+| 趋势突破 | 0 / 11 / 78.5 / 11.3（n=13） | 0 / 11 / 49.9 / 22.3（n=12） | A3 B3 C3 D3 |
+| 独立行情 | 0 / 1 / 94.0（n=1） | 0 / 1 / 71.0（**样本不足→回退**） | 不分档 |
+
+均值回到 50 附近、满分归零、区分度（不同分数 / 标准差）提升，正是「横截面相对排序」应有的形状。注意样本量本身会随当日行情变化，对比看的是**分布形状**而非绝对数量。
+
+**配置项**（`config.screener`，`server/config.js`）：
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `screener.method` | `percentile` | `percentile` 横截面标准化 / `legacy` 原绝对阈值 + 固定权重（对照与回滚） |
+| `screener.standardize` | `rank` | `rank` 秩百分位 / `zscore` MAD 截断 + z-score 线性映射 |
+| `screener.weighting` | `equal` | `equal` 等权 / `custom` 用 `weights[kind][k]` |
+| `screener.winsorK` / `madScale` | `3` / `1.4826` | MAD 去极值倍数与正态换算常数 |
+| `screener.minSample` | `5` | 横截面样本下限，低于此值标「样本不足」并回退 |
+| `screener.tierCuts` | `[80, 50, 20]` | 类内排名分位切 A/B/C/D |
+| `screener.zSigma` | `3` | zscore 模式下 ±3σ 映射到 0/100 |
+
+**验收**：`scripts/verify-screener-score.js` **25/25 通过**，覆盖 MAD / 百分位 / ties / 方向翻转 / 缺失折算 / 等权与自定义权重 / 分档 / 样本不足回退 / legacy 对照 / 契约兼容 / 6 类端到端。输出 JSON 每类附 `scoreMeta`（方法、样本量、分档分布、各因子 median/MAD/截断数、边界说明），前端在选股页顶部显示口径说明条与 A/B/C/D 徽章。
+
+**边界与纪律**：
+- **因子范围**：免费源只有日 K（OHLCV），价值 / 质量 / 成长三大类财务因子接不进来。本评分是**量价 + 情绪类**因子的横截面相对评分，**不能自称完整基本面多因子体系**。
+- **不做中性化**：行业 / 市值中性化需要可靠的行业分类与流通市值，现有 `industry` 部分来自人气榜 `conceptTags` 近似，硬做 WLS 回归取残差会放大误差 → 本轮不做，明确列为后续项。
+- **跨类、跨日不可比**：趋势股 80 分与打板股 80 分不是同一尺度；不同交易日的分数也不具可比性。
+- **不含未来函数**：若将来启用 ICIR 加权，权重必须用滞后期计算；分层回测不得用事后最优版本自评。
+- **分数不是建议**：保留免责文案，只描述同类内相对强弱，不产生买卖信号、不给目标价、不做价格预测。
+- **有效性仍待证伪**：`ic.js` 目前只检验观察池 18 只，尚未覆盖这 6 类分数（对应调研方案 B）。在接入前，不宣称本评分具备预测力。
+
 ---
 
 ## 六、告警规则与默认阈值
@@ -1058,6 +1130,12 @@ score = clamp((beatScore/100) × 8 × leaderFactor × 0.5^(ageH/360), 0, 6)
 | `edge.enabled` | true | 预期研究层（板块强弱 / 市值重估 / 板块阶段 / 多因素叠加） |
 | `edge.refreshMin` | 10 | 预期研究重建间隔（分钟）；板块日 K 与阶段统计另有更长缓存 |
 | `edge.valuationLimit` | 30 | 市值重估候选展示上限 |
+| `screener.method` | `percentile` | 三类/四类选股评分：`percentile` 横截面标准化 / `legacy` 原绝对阈值（对照回滚）；详见 5.11 |
+| `screener.standardize` | `rank` | `rank` 秩百分位 / `zscore` MAD 截断 + z-score |
+| `screener.weighting` | `equal` | `equal` 等权 / `custom` 用 `weights[kind][k]` |
+| `screener.minSample` | 5 | 横截面样本下限，低于此值标「样本不足」并回退绝对阈值 |
+| `screener.winsorK` / `madScale` | 3 / 1.4826 | MAD 去极值倍数与正态换算常数 |
+| `screener.tierCuts` | `[80,50,20]` | 类内排名分位切 A/B/C/D |
 
 ---
 
@@ -1083,6 +1161,8 @@ D:\WorkBuddy\projects\GlobalMarketMonitor\
 │  ├─ events.js          公司事件 18 类规则 / 业绩超预期 / 龙头板块溢出 / 宏观事件板块映射 / 量能分档与避险 / 事件与宏观因子
 │  ├─ stocks.js          五榜候选池 / 12 项指标 / 上下文指纹 / 分层权重 / 价值陷阱 / 四项修正封顶 / 全量重算与轻量重评分
 │  ├─ ic.js              评分定格 / 前瞻收益标注 / Spearman Rank IC / 分组 IC / 分档检验 / 经验库生成
+│  ├─ screener.js         三类/四类选股：形态判定 + 原始指标输出（rawParts）/ 日线与涨停快照
+│  ├─ screener-score.js   横截面标准化评分：MAD 去极值 / 秩百分位 / 等权合成 / A-D 分档 / 样本不足回退（见 5.11）
 │  ├─ journal.js         评估数据库 / 经验库：定格-复盘-归纳-审核-有界回流（闭环记忆层）
 │  ├─ cycle.js           周期事件研究：制度性规律推算 + 人工录入 / 三段式超额 / 形态分类 / 提前告知
 │  ├─ flow.js            资金主体：龙虎榜席位一年回填 / 两融 / 大宗 / 股东户数 / 主体画像与市值层倾向

@@ -1626,6 +1626,18 @@ button{cursor:pointer}
 .u-caret{color:var(--ink3);font-size:12px;margin-left:2px}
 .u-detail{padding:10px 12px 12px;border-top:1px dashed var(--line2)}
 .u-detail[hidden]{display:none}
+
+/* 横截面标准化评分：分档徽章与口径说明条（light 主题） */
+.score-tier{display:inline-block;font-size:10px;line-height:1.5;padding:1px 7px;border-radius:4px;white-space:nowrap;font-weight:600;border:1px solid transparent}
+.score-tier.st-A{background:#e8f1ff;border-color:#a9c6f2;color:#14468f}
+.score-tier.st-B{background:#eaf6ee;border-color:#a9d9bc;color:#1c6b3d}
+.score-tier.st-C{background:#fff4e0;border-color:#ecc88a;color:#8a5a00}
+.score-tier.st-D{background:#f1f2f5;border-color:#cfd4dc;color:#5b6879}
+.score-tier.st-na{background:#fff8f0;border-color:#e8c9a0;color:#8a5a00;font-weight:500}
+.score-method-note{background:#f4f8ff;border:1px solid #d6e4fb;border-left:3px solid #1b4f9c;border-radius:8px;padding:9px 12px;margin-bottom:10px;font-size:11.5px;line-height:1.7;color:var(--ink2)}
+.score-method-note .smn-tag{display:inline-block;background:#1b4f9c;color:#fff;border-radius:4px;padding:1px 7px;font-size:10.5px;font-weight:600;margin-right:8px}
+.score-method-note .smn-warn{display:inline-block;margin-left:8px;background:#fff4e0;border:1px solid #ecc88a;border-radius:4px;padding:0 7px;color:#8a5a00;font-size:10.5px}
+.score-method-note .smn-full{margin-top:5px;color:var(--ink3);font-size:11px;line-height:1.65}
 .u-detail .u-metrics{margin-top:0}
 .u-detail .u-driver-sum,.u-detail .drv-list,.u-detail .tech-f-note,.u-detail .tech-pat-b,.u-detail .tech-pat-i,
 .u-detail .reg-note2,.u-detail .rt-text{overflow-wrap:anywhere;word-break:break-word}

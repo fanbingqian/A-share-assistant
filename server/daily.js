@@ -164,6 +164,7 @@ function readScreen(file, label) {
     universe: d.universe,
     marketRet5: d.marketRet5 != null ? d.marketRet5 : null,
     scoring: d.scoring || null,
+    scoreMeta: d.scoreMeta || null,
     focus: Array.isArray(d.focus) ? d.focus : [],
     items: d.items
   };

@@ -102,10 +102,17 @@ function fourClass() {
         }
         if (d.rule) drivers.push({ type: 'rule', text: cap(d.rule, 140), source: '四类筛选规则' });
       }
+      const sm = it.scoreMeta || null;
       const row = {
         code, name: it.name || (ex && ex.name) || null,
         kind: k.key, kindLabel: k.label,
         score: it.score != null ? it.score : (ex && ex.score != null ? ex.score : null),
+        // 横截面评分元数据（分档/排名分位/口径/覆盖率），供前端显示徽章；旧数据无该字段时为 null
+        scoreTier: sm ? (sm.tier || null) : null,
+        scoreRankPct: sm && sm.rankPct != null ? sm.rankPct : null,
+        scoreMethod: sm ? (sm.method || null) : null,
+        scoreCoverage: sm && sm.coverage != null ? sm.coverage : null,
+        scoreInsufficient: sm ? !!sm.insufficient : false,
         industry: industry || null,
         last: it.last != null ? it.last : null,
         riseDrivers: drivers,
@@ -148,6 +155,19 @@ function fourClass() {
     followers,
     missingFiles: missing,
     insightLinked: byCode.size,
+    scoring: (() => {
+      // 口径说明取趋势类（四类共用同一评分层）；各组 scoreMeta 已在各自 screen JSON 中可核验
+      const t = readJson(F.trend);
+      return t && t.scoring ? t.scoring : null;
+    })(),
+    scoreMetaByKind: KINDS.reduce((acc, k) => {
+      const d = readJson(F[k.key]);
+      acc[k.key] = d && d.scoreMeta ? {
+        method: d.scoreMeta.method, sampleSize: d.scoreMeta.sampleSize,
+        insufficient: d.scoreMeta.insufficient, tiers: d.scoreMeta.tiers
+      } : null;
+      return acc;
+    }, {}),
     note: '四类合并为同一板块，逐行标注类别；行业/上涨原因优先复用 pick-insight 证据链，未覆盖者用该类日线量价与涨停快照构造，均标注来源。'
   };
 }

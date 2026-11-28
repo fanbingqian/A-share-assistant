@@ -15,6 +15,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const emtx = require('./emtx');
+const screenerScore = require('./screener-score');
 
 const DATA = path.join(__dirname, '..', 'data');
 const F_TREND = path.join(DATA, 'trend-screen.json');
@@ -181,13 +182,19 @@ function scoreRange(x, bad, good, max = 100) {
   return Math.round((bad - x) / (good - bad) * max);
 }
 function clampScore(v) { return Math.max(0, Math.min(100, Math.round(v))); }
-/** 组合分项为总分（0-100），parts 为 [{k,label,score,weight,desc}] */
+/** 组合分项为总分（0-100），parts 为 [{k,label,score,weight,desc,raw,dir}]。
+ *  同时输出 rawParts（原始指标 + 方向），供 screener-score.js 做横截面标准化评分；
+ *  score/parts 保留为 legacy 绝对阈值口径，作为对照与回滚基线。 */
 function compose(parts) {
   let s = 0, w = 0;
   for (const p of parts) { s += (p.score || 0) * (p.weight || 0); w += (p.weight || 0); }
   return {
     score: w ? clampScore(s / w) : 0,
-    parts: parts.map(p => ({ k: p.k, label: p.label, score: clampScore(p.score || 0), weight: p.weight, desc: p.desc || null }))
+    parts: parts.map(p => ({ k: p.k, label: p.label, score: clampScore(p.score || 0), weight: p.weight, desc: p.desc || null })),
+    rawParts: parts.map(p => ({
+      k: p.k, label: p.label, raw: (p.raw == null ? null : p.raw),
+      dir: p.dir === -1 ? -1 : 1, desc: p.desc || null, weight: p.weight
+    }))
   };
 }
 
@@ -217,18 +224,18 @@ function judgeTrend(bars) {
   const avg5Vol = bars.slice(-6, -1).reduce((s, b) => s + (b.v || 0), 0) / 5;
   const volRatio = avg5Vol > 0 && last.v ? Math.round(last.v / avg5Vol * 100) / 100 : null;
   const sc = compose([
-    { k: 'rule', label: '规则强度', weight: 0.30, score: ruleA && ruleB ? 100 : ruleA ? 80 : 70, desc: ruleA && ruleB ? '同时满足连续3日不破MA5+创新高' : (ruleA ? '满足连续3日不破MA5' : '满足5日内≤1日破且创新高') },
-    { k: 'hold', label: '不破MA5天数', weight: 0.20, score: scoreRange(5 - breaks, 2, 5), desc: '近5日中未跌破MA5的天数=' + (5 - breaks) + '天' },
-    { k: 'newHigh', label: '创新高幅度', weight: 0.20, score: highBreak == null ? 0 : scoreRange(highBreak, 0, 5), desc: highBreak == null ? '无此前20日高点参照' : ('窗口最高价较此前20日高点+' + highBreak + '%') },
-    { k: 'ret5', label: '近5日收益', weight: 0.20, score: scoreRange(ret5, -5, 12), desc: '近5日收益' + (ret5 == null ? '待补充' : (ret5 > 0 ? '+' : '') + ret5 + '%') },
-    { k: 'vol', label: '量能配合', weight: 0.10, score: scoreRange(volRatio, 0.6, 1.5), desc: volRatio == null ? '量能数据缺失' : ('最新量/前5日均量=' + volRatio) }
+    { k: 'rule', label: '规则强度', weight: 0.30, score: ruleA && ruleB ? 100 : ruleA ? 80 : 70, raw: ruleA && ruleB ? 2 : ruleA ? 1 : 0, dir: 1, desc: ruleA && ruleB ? '同时满足连续3日不破MA5+创新高' : (ruleA ? '满足连续3日不破MA5' : '满足5日内≤1日破且创新高') },
+    { k: 'hold', label: '不破MA5天数', weight: 0.20, score: scoreRange(5 - breaks, 2, 5), raw: 5 - breaks, dir: 1, desc: '近5日中未跌破MA5的天数=' + (5 - breaks) + '天' },
+    { k: 'newHigh', label: '创新高幅度', weight: 0.20, score: highBreak == null ? 0 : scoreRange(highBreak, 0, 5), raw: highBreak, dir: 1, desc: highBreak == null ? '无此前20日高点参照' : ('窗口最高价较此前20日高点+' + highBreak + '%') },
+    { k: 'ret5', label: '近5日收益', weight: 0.20, score: scoreRange(ret5, -5, 12), raw: ret5, dir: 1, desc: '近5日收益' + (ret5 == null ? '待补充' : (ret5 > 0 ? '+' : '') + ret5 + '%') },
+    { k: 'vol', label: '量能配合', weight: 0.10, score: scoreRange(volRatio, 0.6, 1.5), raw: volRatio, dir: 1, desc: volRatio == null ? '量能数据缺失' : ('最新量/前5日均量=' + volRatio) }
   ]);
   return {
     code: null, name: null,
     rule: ruleA && ruleB ? 'A+B' : ruleA ? 'A' : 'B',
     last: last.c, ma5: m5[m5.length - 1],
     breaks, consecutiveHold3: ruleA, newHigh, ret5, highBreak, volRatio,
-    score: sc.score, scoreParts: sc.parts,
+    score: sc.score, scoreParts: sc.parts, rawParts: sc.rawParts,
     reason: '趋势股·规则' + (ruleA && ruleB ? 'A+B' : ruleA ? 'A' : 'B') + '：' + sc.parts.filter(p => p.score >= 60).map(p => p.desc).join('；') + '。',
     windowHigh: Math.round(windowHigh * 100) / 100,
     prior20High: priorHigh == null ? null : Math.round(priorHigh * 100) / 100,
@@ -261,18 +268,19 @@ function judgeRebound(bars) {
 
   const avg5Vol = bars.slice(-6, -1).reduce((s, b) => s + (b.v || 0), 0) / 5;
   const volState = avg5Vol > 0 ? (last.v < avg5Vol * 0.9 ? '缩量' : last.v > avg5Vol * 1.3 ? '放量' : '平量') : '未知';
+  const volRatioR = avg5Vol > 0 && last.v ? Math.round(last.v / avg5Vol * 100) / 100 : null;
   const sc = compose([
-    { k: 'oversold', label: '超跌幅度', weight: 0.30, score: Math.max(scoreRange(ret20, -8, -22), scoreRange(r14, 45, 22), scoreRange(dev20, -4, -15)), desc: oversoldReasons.join('；') },
-    { k: 'shadow', label: '下影长度', weight: 0.30, score: scoreRange(shadowPct, 1.5, 6), desc: '下影/股价=' + (shadowPct == null ? '待补充' : shadowPct + '%') + '，' + (a14 != null ? ('约' + (lowerShadow / a14).toFixed(1) + '倍ATR14') : '无ATR') },
-    { k: 'closePos', label: '收盘位置', weight: 0.25, score: scoreRange(closePos, 60, 95), desc: '收盘位于当日振幅' + (closePos == null ? '待补充' : closePos + '%') + '分位' },
-    { k: 'vol', label: '量能状态', weight: 0.15, score: volState === '放量' ? 85 : volState === '平量' ? 65 : volState === '缩量' ? 45 : 30, desc: '成交量状态：' + volState }
+    { k: 'oversold', label: '超跌幅度', weight: 0.30, score: Math.max(scoreRange(ret20, -8, -22), scoreRange(r14, 45, 22), scoreRange(dev20, -4, -15)), raw: ret20, dir: -1, desc: oversoldReasons.join('；') },
+    { k: 'shadow', label: '下影长度', weight: 0.30, score: scoreRange(shadowPct, 1.5, 6), raw: shadowPct, dir: 1, desc: '下影/股价=' + (shadowPct == null ? '待补充' : shadowPct + '%') + '，' + (a14 != null ? ('约' + (lowerShadow / a14).toFixed(1) + '倍ATR14') : '无ATR') },
+    { k: 'closePos', label: '收盘位置', weight: 0.25, score: scoreRange(closePos, 60, 95), raw: closePos, dir: 1, desc: '收盘位于当日振幅' + (closePos == null ? '待补充' : closePos + '%') + '分位' },
+    { k: 'vol', label: '量能状态', weight: 0.15, score: volState === '放量' ? 85 : volState === '平量' ? 65 : volState === '缩量' ? 45 : 30, raw: volRatioR, dir: 1, desc: '成交量状态：' + volState + (volRatioR != null ? '（量比' + volRatioR + '）' : '') }
   ]);
   return {
     code: null, name: null,
     last: last.c, ret20, rsi14: r14, ma20: m20, dev20,
     atr14: a14, lowerShadow: Math.round(lowerShadow * 1000) / 1000,
     shadowPct, closePos, volumeState: volState,
-    score: sc.score, scoreParts: sc.parts,
+    score: sc.score, scoreParts: sc.parts, rawParts: sc.rawParts,
     reason: '反弹股·超跌+长下影：' + oversoldReasons.join('；') + '；下影' + (shadowPct == null ? '?' : shadowPct + '%') +
       '、收盘位于振幅' + (closePos == null ? '?' : closePos + '%') + '、量能' + volState + '。',
     oversoldReason: oversoldReasons.join('；'),
@@ -307,10 +315,10 @@ function judgeHot(code, ctx) {
     : (att && att.heatScore != null ? att.heatScore : null);
   if (heat == null || independent <= 3 || industryRet5 >= 8) return null;
   const sc = compose([
-    { k: 'independent', label: '独立超额', weight: 0.40, score: scoreRange(independent, 3, 20), desc: '相对行业+大盘独立超额' + (independent > 0 ? '+' : '') + independent + '%' },
-    { k: 'ret5', label: '近5日收益', weight: 0.20, score: scoreRange(ret5, 0, 20), desc: '近5日收益' + (ret5 > 0 ? '+' : '') + ret5 + '%' },
-    { k: 'heat', label: '热度分', weight: 0.30, score: scoreRange(heat, 15, 80), desc: '热度分' + heat + '（' + (zt ? '涨停结构' : '人气榜') + '）' },
-    { k: 'excl', label: '独立性强', weight: 0.10, score: (zt ? 100 : 60), desc: '同期行业涨幅' + (industryRet5 > 0 ? '+' : '') + industryRet5 + '%，个股' + (industryRet5 < 3 ? '非行业普涨、独立性强' : '独立性一般') }
+    { k: 'independent', label: '独立超额', weight: 0.40, score: scoreRange(independent, 3, 20), raw: independent, dir: 1, desc: '相对行业+大盘独立超额' + (independent > 0 ? '+' : '') + independent + '%' },
+    { k: 'ret5', label: '近5日收益', weight: 0.20, score: scoreRange(ret5, 0, 20), raw: ret5, dir: 1, desc: '近5日收益' + (ret5 > 0 ? '+' : '') + ret5 + '%' },
+    { k: 'heat', label: '热度分', weight: 0.30, score: scoreRange(heat, 15, 80), raw: heat, dir: 1, desc: '热度分' + heat + '（' + (zt ? '涨停结构' : '人气榜') + '）' },
+    { k: 'excl', label: '独立性强', weight: 0.10, score: (zt ? 100 : 60), raw: industryRet5, dir: -1, desc: '同期行业涨幅' + (industryRet5 > 0 ? '+' : '') + industryRet5 + '%，个股' + (industryRet5 < 3 ? '非行业普涨、独立性强' : '独立性一般') }
   ]);
   return {
     code, name: ctx.nameOf(code), industry: matchedTag,
@@ -319,7 +327,7 @@ function judgeHot(code, ctx) {
     boards: zt ? zt.boards : null,
     firstSealLabel: zt ? zt.firstSealLabel : null,
     peerCount: ((ctx.tagToCodes.get(matchedTag) || []).length - 1),
-    score: sc.score, scoreParts: sc.parts,
+    score: sc.score, scoreParts: sc.parts, rawParts: sc.rawParts,
     reason: '独立行情热度股：' + (matchedTag || '未分类') + '同期' + (industryRet5 > 0 ? '+' : '') + industryRet5 +
       '%，该股' + (ret5 > 0 ? '+' : '') + ret5 + '%，独立超额' + (independent > 0 ? '+' : '') + independent +
       '%（>3pct门槛）；' + (zt ? '有连板/封单热度证据' : '人气榜热度' + heat) + '。'
@@ -363,18 +371,19 @@ function judgeDip(bars) {
   const devMa10 = Math.round((last.c / m10 - 1) * 10000) / 100;
   const devMa20 = Math.round((last.c / m20 - 1) * 10000) / 100;
   const r14 = rsi(bars.map(b => b.c), 14);
+  const ma20Slope = m20Prev5 ? Math.round((m20 / m20Prev5 - 1) * 10000) / 100 : null;
   const sc = compose([
-    { k: 'trend', label: '中期趋势', weight: 0.25, score: ma20Up ? 90 : 30, desc: 'MA20 连续走高（' + m20Prev5 + '→' + m20Prev + '→' + m20 + '）' },
-    { k: 'pullback', label: '回踩幅度', weight: 0.25, score: scoreRange(ret5, -8, -1), desc: '近5日回撤' + (ret5 > 0 ? '+' : '') + ret5 + '%（温和回踩）' },
-    { k: 'shrink', label: '缩量程度', weight: 0.25, score: scoreRange(volShrink, 1.15, 0.6), desc: '最新量/前5日均量=' + volShrink + '（缩量）' },
-    { k: 'reclaim', label: '收盘收回', weight: 0.25, score: scoreRange(closePos, 45, 90), desc: '收盘位于当日振幅' + closePos + '%分位' }
+    { k: 'trend', label: '中期趋势', weight: 0.25, score: ma20Up ? 90 : 30, raw: ma20Slope, dir: 1, desc: 'MA20 连续走高（' + m20Prev5 + '→' + m20Prev + '→' + m20 + '）' },
+    { k: 'pullback', label: '回踩幅度', weight: 0.25, score: scoreRange(ret5, -8, -1), raw: ret5, dir: 1, desc: '近5日回撤' + (ret5 > 0 ? '+' : '') + ret5 + '%（温和回踩）' },
+    { k: 'shrink', label: '缩量程度', weight: 0.25, score: scoreRange(volShrink, 1.15, 0.6), raw: volShrink, dir: -1, desc: '最新量/前5日均量=' + volShrink + '（缩量）' },
+    { k: 'reclaim', label: '收盘收回', weight: 0.25, score: scoreRange(closePos, 45, 90), raw: closePos, dir: 1, desc: '收盘位于当日振幅' + closePos + '%分位' }
   ]);
   return {
     code: null, name: null, last: last.c,
     ma5: m5, ma10: m10, ma20: m20, ma20Up, devMa10, devMa20,
     ret5, ret20, volShrink, closePos, rsi14: r14,
     touch: '回踩MA10附近（' + m10 + '），未破MA20（' + m20 + '）',
-    score: sc.score, scoreParts: sc.parts,
+    score: sc.score, scoreParts: sc.parts, rawParts: sc.rawParts,
     reason: '低吸·上升途中的缩量回踩：MA20 上行、近5日回撤' + (ret5 > 0 ? '+' : '') + ret5 +
       '%、量比' + volShrink + '、收盘位于振幅' + closePos + '%分位。',
     note: '低吸=趋势未破坏时的回踩关注，非抄底；是否延续取决于后续量价确认。'
@@ -409,18 +418,19 @@ function judgeBreakout(bars) {
   if (!isYang) return null;
   const ret5 = retPct(bars, 5);
   const ret20 = retPct(bars, 20);
+  const alignSpread = m20 ? Math.round((m5 / m20 - 1) * 10000) / 100 : null;
   const sc = compose([
-    { k: 'break', label: '突破幅度', weight: 0.30, score: scoreRange(breakPct, 0, 6), desc: '收盘突破近20日高点' + breakPct + '%' },
-    { k: 'vol', label: '放量程度', weight: 0.30, score: scoreRange(volBurst, 1.3, 2.5), desc: '当日量/前5日均量=' + volBurst },
-    { k: 'align', label: '均线多头', weight: 0.25, score: 90, desc: 'MA5(' + m5 + ')>MA10(' + m10 + ')>MA20(' + m20 + ')' },
-    { k: 'trend', label: '阶段强度', weight: 0.15, score: Math.max(scoreRange(ret5, 0, 15), scoreRange(ret20, 0, 30)), desc: '近5日' + (ret5 > 0 ? '+' : '') + ret5 + '%、近20日' + (ret20 > 0 ? '+' : '') + ret20 + '%' }
+    { k: 'break', label: '突破幅度', weight: 0.30, score: scoreRange(breakPct, 0, 6), raw: breakPct, dir: 1, desc: '收盘突破近20日高点' + breakPct + '%' },
+    { k: 'vol', label: '放量程度', weight: 0.30, score: scoreRange(volBurst, 1.3, 2.5), raw: volBurst, dir: 1, desc: '当日量/前5日均量=' + volBurst },
+    { k: 'align', label: '均线多头', weight: 0.25, score: 90, raw: alignSpread, dir: 1, desc: 'MA5(' + m5 + ')>MA10(' + m10 + ')>MA20(' + m20 + ')' },
+    { k: 'trend', label: '阶段强度', weight: 0.15, score: Math.max(scoreRange(ret5, 0, 15), scoreRange(ret20, 0, 30)), raw: ret20, dir: 1, desc: '近5日' + (ret5 > 0 ? '+' : '') + ret5 + '%、近20日' + (ret20 > 0 ? '+' : '') + ret20 + '%' }
   ]);
   return {
     code: null, name: null, last: last.c,
     ma5: m5, ma10: m10, ma20: m20, maAlign,
     priorHigh: Math.round(priorHigh * 100) / 100, breakPct, volBurst,
     ret5, ret20, isYang,
-    score: sc.score, scoreParts: sc.parts,
+    score: sc.score, scoreParts: sc.parts, rawParts: sc.rawParts,
     reason: '趋势突破·放量站上近20日高点：突破' + breakPct + '%、量比' + volBurst +
       '、MA5>MA10>MA20 多头排列、收阳线。',
     note: '突破需次日站稳确认；高开低走或缩量回踩前高失败则形态失效。'
@@ -447,17 +457,17 @@ function judgeBoardFromCache(ctx) {
     if (!early || !thick || !stable) continue;
     if (chaseRisk != null && chaseRisk >= 80) continue;
     const sc = compose([
-      { k: 'seal', label: '封单厚度', weight: 0.30, score: scoreRange(sealRatio, 1, 8), desc: '封单/流通市值=' + (sealRatio == null ? '?' : sealRatio) + '%' },
-      { k: 'early', label: '首封时间', weight: 0.25, score: firstSealMin != null ? scoreRange(firstSealMin, 60, 5) : 70, desc: '首封' + (z.firstSealLabel || (firstSealMin != null ? firstSealMin + '分钟' : '?')) },
-      { k: 'stable', label: '封板稳定', weight: 0.25, score: scoreRange(breakCount, 2, 0), desc: '开板次数' + (breakCount == null ? '?' : breakCount) },
-      { k: 'risk', label: '追高风险', weight: 0.20, score: chaseRisk != null ? scoreRange(chaseRisk, 80, 20) : 50, desc: '追高风险' + (chaseRisk == null ? '未知' : chaseRisk) }
+      { k: 'seal', label: '封单厚度', weight: 0.30, score: scoreRange(sealRatio, 1, 8), raw: sealRatio, dir: 1, desc: '封单/流通市值=' + (sealRatio == null ? '?' : sealRatio) + '%' },
+      { k: 'early', label: '首封时间', weight: 0.25, score: firstSealMin != null ? scoreRange(firstSealMin, 60, 5) : 70, raw: firstSealMin, dir: -1, desc: '首封' + (z.firstSealLabel || (firstSealMin != null ? firstSealMin + '分钟' : '?')) },
+      { k: 'stable', label: '封板稳定', weight: 0.25, score: scoreRange(breakCount, 2, 0), raw: breakCount, dir: -1, desc: '开板次数' + (breakCount == null ? '?' : breakCount) },
+      { k: 'risk', label: '追高风险', weight: 0.20, score: chaseRisk != null ? scoreRange(chaseRisk, 80, 20) : 50, raw: chaseRisk, dir: -1, desc: '追高风险' + (chaseRisk == null ? '未知' : chaseRisk) }
     ]);
     out.push({
       code: z.code, name: z.name || ctx.nameOf(z.code), industry: z.industry || null,
       boards, sealRatio, breakCount, firstSealMin,
       firstSealLabel: z.firstSealLabel || null, chaseRisk,
       fillable: z.fillable != null ? z.fillable : null,
-      score: sc.score, scoreParts: sc.parts,
+      score: sc.score, scoreParts: sc.parts, rawParts: sc.rawParts,
       reason: '打板·早封厚单：' + (z.firstSealLabel || '早盘首封') + '、封单比' + (sealRatio == null ? '?' : sealRatio) +
         '、开板' + (breakCount == null ? '?' : breakCount) + '次' + (boards > 1 ? '、' + boards + '连板' : '') + '。',
       note: '打板为高风险短线策略；一字/缩量秒板往往无法成交，fillable 为程序估算的可成交性，不保证成交。'
@@ -575,6 +585,19 @@ async function refresh(opts = {}) {
     try { const lk = await emtx.lookupCode(h.code); if (lk.ok) h.name = lk.name; } catch (_) {}
   }
 
+  // 横截面标准化评分：把各 judgeXxx 输出的原始指标（rawParts）统一转换为
+  // 同类同日的秩百分位 + 等权合成 + A/B/C/D 分档，覆盖 item.score / item.scoreParts。
+  // 契约不变（score 仍为 0–100、scoreParts 结构不变），另保留 legacyScore/legacyParts 供对照。
+  let scoreOpts = { ...screenerScore.DEFAULTS };
+  try { scoreOpts = screenerScore.loadOptions(); } catch (e) { console.warn('[screener][scoreOpts]', e.message); }
+  let scoreMetas = {};
+  try {
+    scoreMetas = screenerScore.scoreAll({ trend, rebound, hot, dip, board, breakout }, scoreOpts);
+  } catch (e) {
+    console.warn('[screener][scoreAll] 评分层异常，保留原始绝对阈值分数：', e.message);
+    // 不阻塞选股主流程：item 上仍是 judgeXxx 产出的 legacy score/scoreParts
+  }
+
   // 按量化评分降序排序，同分再按原口径（破MA5次数/下影/独立超额）排序
   trend.sort((a, b) => (b.score - a.score) || (a.breaks - b.breaks) || (String(a.code).localeCompare(String(b.code))));
   rebound.sort((a, b) => (b.score - a.score) || ((b.shadowPct || 0) - (a.shadowPct || 0)));
@@ -599,18 +622,21 @@ async function refresh(opts = {}) {
     universe: { total: universe.length, fetched, failed },
     marketRet5, errors
   };
-  const SCORING_NOTE = '量化评分 0–100：由各分项按权重加权（分项含规则强度/超额/超跌幅度/下影/收盘位置/量能等），仅为筛选排序的相对强弱，不是涨跌预测、不是买卖建议。';
+  // 口径说明按类生成（含样本量/是否回退），并随每类输出附上组级核验元数据
+  const noteOf = k => (scoreMetas[k] ? screenerScore.scoringNote(scoreMetas[k]) :
+    '量化评分 0–100：分项加权，仅为同类内筛选排序的相对强弱，不是涨跌预测、不是买卖建议。');
+  const metaOf = k => scoreMetas[k] || null;
   const trendOut = {
     ...common,
     rule: '规则A：最近3个交易日 close≥MA5；规则B：近5日 close<MA5 不超过1天，且窗口内最高价>此前20日最高价（创新高）。满足 A 或 B 即入选。',
-    scoring: SCORING_NOTE,
+    scoring: noteOf('trend'), scoreMeta: metaOf('trend'),
     focus: focusOf(trend),
     items: trend
   };
   const reboundOut = {
     ...common,
     rule: '超跌（20日收益≤-15% 或 RSI14≤30 或 收盘偏离MA20≤-10%）+ 长下影（下影≥2×ATR14 且≥1.5%股价）+ 收盘位于当日振幅上40%。无分钟数据时尾盘用日线代理。',
-    scoring: SCORING_NOTE,
+    scoring: noteOf('rebound'), scoreMeta: metaOf('rebound'),
     focus: focusOf(rebound),
     items: rebound
   };
@@ -618,7 +644,7 @@ async function refresh(opts = {}) {
     ...common,
     rule: '独立行情：个股近5日收益 − 同名行业近5日涨幅 − 上证近5日收益 > 3pct，且行业未整体大涨(<8%)，并有涨停结构或人气榜热度证据。行业未匹配时不入选。',
     note: '行业收益用人气榜 conceptTags 的同标签同伴平均5日收益近似，取最强同伴组为基准；同伴<2只则不入选，避免编造行业收益。',
-    scoring: SCORING_NOTE,
+    scoring: noteOf('hot'), scoreMeta: metaOf('hot'),
     focus: focusOf(hot),
     items: hot
   };
@@ -626,7 +652,7 @@ async function refresh(opts = {}) {
     ...common,
     kind: 'dip', kindLabel: '低吸',
     rule: '上升趋势中的缩量回踩：MA20 连续走高、回踩至 MA10 附近未破 MA20、近5日回撤 -1%~-8%、量比≤1.15、收盘位于当日振幅≥45%分位。',
-    scoring: SCORING_NOTE,
+    scoring: noteOf('dip'), scoreMeta: metaOf('dip'),
     focus: focusOf(dip, 'dip'),
     items: dip
   };
@@ -634,7 +660,7 @@ async function refresh(opts = {}) {
     ...common,
     kind: 'board', kindLabel: '打板',
     rule: '来自当日涨停池：首封≤60分钟（或早盘/秒板）、封单比≥1%、开板≤1次、追高风险<80。数据缺失不编造。',
-    scoring: SCORING_NOTE,
+    scoring: noteOf('board'), scoreMeta: metaOf('board'),
     note: '打板为高风险短线策略；一字/秒板可能无法成交，fillable 为程序估算，不保证成交。',
     focus: focusOf(board, 'board'),
     items: board
@@ -643,7 +669,7 @@ async function refresh(opts = {}) {
     ...common,
     kind: 'breakout', kindLabel: '趋势突破',
     rule: '放量突破：收盘站上近20日最高价（突破≤12%）、当日量/前5日均量≥1.3、MA5>MA10>MA20 多头排列、收阳线。',
-    scoring: SCORING_NOTE,
+    scoring: noteOf('breakout'), scoreMeta: metaOf('breakout'),
     note: '突破需次日站稳确认；高开低走或缩量回踩前高失败则形态失效。',
     focus: focusOf(breakout, 'breakout'),
     items: breakout
@@ -694,10 +720,17 @@ function status() {
     const j = readJson(f);
     return j ? { generatedAt: j.generatedAt, count: (j.items || j.results || []).length, rule: j.rule || null } : null;
   };
+  const sm = (f) => { const j = readJson(f); return j && j.scoreMeta ? { method: j.scoreMeta.method, sampleSize: j.scoreMeta.sampleSize, insufficient: j.scoreMeta.insufficient, tiers: j.scoreMeta.tiers } : null; };
+  let opts = null;
+  try { const o = screenerScore.loadOptions(); opts = { method: o.method, standardize: o.standardize, weighting: o.weighting, minSample: o.minSample, winsorK: o.winsorK }; } catch (_) {}
   return {
     ok: true, trend: read(F_TREND), rebound: read(F_REBOUND), hot: read(F_HOT),
     dip: read(F_DIP), board: read(F_BOARD), breakout: read(F_BREAKOUT),
-    ma5: read(F_MA5), limit: LIMIT
+    ma5: read(F_MA5), limit: LIMIT,
+    scoring: { options: opts, byKind: {
+      trend: sm(F_TREND), rebound: sm(F_REBOUND), hot: sm(F_HOT),
+      dip: sm(F_DIP), board: sm(F_BOARD), breakout: sm(F_BREAKOUT)
+    } }
   };
 }
 

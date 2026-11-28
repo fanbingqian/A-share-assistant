@@ -1704,9 +1704,13 @@ function stockRow(x, kind){
     '<span class="stock-metric up">下影 <b>'+(x.shadowPct!=null?x.shadowPct+'%':'--')+'</b></span>'+
     '<span class="stock-metric">收盘位置 '+(x.closePos!=null?x.closePos+'%':'--')+'</span>'+
     '<span class="stock-metric">量能 '+esc(x.volumeState||'--')+'</span>';
-  const parts=(x.scoreParts||[]).map(p=>p.label+' '+p.score).join(' · ');
+  // 缺失分项按「不编造」纪律记 null，前端显示「缺」而不是字面 null
+  const parts=(x.scoreParts||[]).map(p=>p.label+' '+(p.score==null?'缺':p.score)).join(' · ');
+  const sm=x.scoreMeta||{};
+  const tierTxt=(sm.tier&&!sm.insufficient)?(' · '+sm.tier+' 档'):(sm.insufficient?' · 样本不足':'');
+  const covTxt=(sm.coverage!=null&&sm.coverage<1)?(' · 覆盖 '+Math.round(sm.coverage*100)+'%'):'';
   return '<div class="stock-row">'+
-    '<div class="stock-score"><span class="sv">'+(score!=null?score:'--')+'</span><span class="sl">评分</span></div>'+
+    '<div class="stock-score"><span class="sv">'+(score!=null?score:'--')+'</span><span class="sl">评分'+esc(tierTxt+covTxt)+'</span></div>'+
     '<div class="stock-main"><div class="stock-top"><span class="stock-name">'+esc(x.name||'--')+'</span><span class="stock-code">'+esc(x.code)+'</span>'+
     '<button class="stock-analyze" data-analyze data-code="'+esc(x.code)+'" data-name="'+esc(x.name||'')+'">指标</button>'+'</div>'+
     '<div class="stock-metrics">'+metrics+'</div>'+
@@ -1750,6 +1754,10 @@ function driversHtml(x){
 }
 function unifiedRow(x){
   const score=x.score!=null?x.score:'--';
+  // 横截面分档徽章：A/B/C/D 为「本类内排名分位」档，不是绝对好坏、不是买卖信号
+  const tierBadge=(x.scoreTier && !x.scoreInsufficient)
+    ? '<span class="score-tier st-'+esc(x.scoreTier)+'" title="本类内排名分位档位（A 前20% / B 20–50% / C 50–80% / D 后20%）；跨类不可比，非买卖建议">'+esc(x.scoreTier)+' 档</span>'
+    : (x.scoreInsufficient ? '<span class="score-tier st-na" title="横截面样本不足，未分档">样本不足</span>' : '');
   const ind=x.industry?('<span class="u-industry">'+esc(x.industry)+(x.industryApprox?'<span class="approx">近似</span>':'')+'</span>'):'<span class="u-industry none">行业待补</span>';
   const metrics=[];
   if(x.ret5!=null) metrics.push('5日 '+pctText(x.ret5));
@@ -1761,7 +1769,7 @@ function unifiedRow(x){
   return '<div class="u-row u-row-v2" data-code="'+esc(x.code)+'">'+
     '<div class="u-bar" data-udetail="'+esc(x.code)+'" title="点击展开 / 收起详细指标">'+
       '<div class="u-score"><span class="sv">'+score+'</span><span class="sl">评分</span></div>'+
-      '<div class="u-bar-main"><div class="u-bar-line">'+kindTag(x)+roleTag(x)+
+      '<div class="u-bar-main"><div class="u-bar-line">'+kindTag(x)+roleTag(x)+tierBadge+
         '<span class="stock-name">'+(esc(x.name)||esc(x.code))+'</span><span class="stock-code">'+esc(x.code)+'</span>'+ind+
         '<span class="u-signal">'+sig+'</span>'+
         '<button class="stock-analyze" data-analyze data-code="'+esc(x.code)+'" data-name="'+esc(x.name||'')+'">指标</button>'+
@@ -1838,7 +1846,18 @@ function renderUnified(){
   else if(pickFilterKind!=='all') items=items.filter(x=>x.kind===pickFilterKind ||
     (Array.isArray(x.classes) && x.classes.some(c=>({'趋势':'trend','低吸':'dip','打板':'board','趋势突破':'breakout'})[c]===pickFilterKind)));
   if(!items.length){ box.innerHTML='<div class="empty">当前筛选下无标的</div>'; return; }
-  box.innerHTML='<div class="u-list">'+items.slice(0,40).map(unifiedRow).join('')+'</div>'+
+  const sm=unifiedPicks.scoreMetaByKind||{};
+  const methodHint=(()=>{
+    const ms=Object.values(sm).filter(Boolean).map(x=>x.method);
+    if(!ms.length) return '';
+    const uniq=[...new Set(ms)];
+    const insuff=Object.entries(sm).filter(([k,v])=>v&&v.insufficient).map(([k])=>k);
+    return '<div class="score-method-note"><span class="smn-tag">横截面标准化评分</span>'+
+      '<span>口径：'+esc(uniq.join(' / '))+' · 同类同日秩百分位 + 等权合成 + 类内 A/B/C/D 分档（跨类不可比、非涨跌预测）</span>'+
+      (insuff.length?'<span class="smn-warn">样本不足已回退：'+esc(insuff.join('、'))+'</span>':'')+
+      (unifiedPicks.scoring?'<div class="smn-full">'+esc(unifiedPicks.scoring)+'</div>':'')+'</div>';
+  })();
+  box.innerHTML=methodHint+'<div class="u-list">'+items.slice(0,40).map(unifiedRow).join('')+'</div>'+
     '<div class="note" style="margin-top:10px">'+esc(unifiedPicks.note||'')+'</div>';
   // 指标按钮由 document 级委托统一处理；条状行点击折叠展开详细指标
   $$('.u-bar',box).forEach(bar=>bar.addEventListener('click',e=>{
