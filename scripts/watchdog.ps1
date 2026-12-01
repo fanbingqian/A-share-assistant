@@ -31,6 +31,13 @@ $BridgeEntry  = Join-Path $Root 'hermes-bridge\hermes-bridge-win.js'
 $BridgeOut    = Join-Path $LogDir 'hermes-bridge-win-stdout.log'
 $BridgeErr    = Join-Path $LogDir 'hermes-bridge-win-stderr.log'
 
+# WSL keep-alive: hold a long-lived wsl.exe client (sleep 86400) so Ubuntu stays
+# Running and each Hermes call does NOT cold-boot WSL2 (cold boot + Hermes load +
+# long DeepSeek generation can hit the 120s timeout).
+$WslDistro       = 'Ubuntu'
+$WslKeepAliveLog = Join-Path $LogDir 'wsl-keepalive.txt'
+$WslKeepAliveSec = 60   # throttle: skip re-check within 60s (cold boot takes ~4s)
+
 if (-not (Test-Path $Node)) {
   $cmd = Get-Command node -ErrorAction SilentlyContinue
   if ($cmd) { $Node = $cmd.Source } else { $Node = $null }
@@ -88,6 +95,34 @@ function Test-BridgeHealth {
   } catch { return $false }
 }
 
+# If Ubuntu is Stopped, start a hidden long-lived `wsl.exe ... sleep 86400` client so
+# the distro stays Running (an active Windows-side client prevents idle shutdown).
+# 60s throttle prevents stacking multiple sleep clients during the ~4s cold-boot window.
+function Warm-WSL {
+  try {
+    $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
+    if (-not $wsl) { Write-Log 'WSL keep-alive skipped: wsl.exe not found'; return }
+    $now = [double][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $last = 0
+    if (Test-Path $WslKeepAliveLog) {
+      [double]::TryParse((Get-Content $WslKeepAliveLog -Raw -ErrorAction SilentlyContinue), [ref]$last) | Out-Null
+    }
+    if (($now - $last) -lt $WslKeepAliveSec) { return }   # throttle
+    $state = (& wsl.exe -l -v 2>$null) -join ' '
+    if ($state -match 'Ubuntu\s+Running') {
+      Set-Content -Path $WslKeepAliveLog -Value ([string]$now) -Encoding ASCII
+      return
+    }
+    $cmdLine = 'cmd.exe /c wsl.exe -d ' + $WslDistro + ' --exec sleep 86400 >nul 2>&1'
+    $ws = New-Object -ComObject WScript.Shell
+    $ws.Run($cmdLine, 0, $false) | Out-Null   # async hidden, holds WSL Running
+    Set-Content -Path $WslKeepAliveLog -Value ([string]$now) -Encoding ASCII
+    Write-Log 'WSL keep-alive client started (sleep 86400)'
+  } catch {
+    Write-Log ('WSL keep-alive ERROR: ' + $_.Exception.Message)
+  }
+}
+
 function Start-HermesBridge {
   if (-not $Node -or -not (Test-Path $BridgeEntry)) {
     Write-Log 'ERROR node.exe or hermes-bridge-win.js missing - cannot start bridge'
@@ -124,6 +159,8 @@ if ($Once) {
     Write-Log 'ONCE check: hermes bridge down -> starting bridge'
     Start-HermesBridge | Out-Null
   }
+  # keep WSL warm: remove the cold-boot variable so Hermes latency stays ~30-50s
+  Warm-WSL
   exit 0
 }
 
@@ -142,6 +179,8 @@ while ($true) {
     Write-Log 'hermes bridge DOWN -> start attempt'
     Start-HermesBridge | Out-Null
   }
+  # keep WSL warm (every 5 min), remove cold-boot variable
+  Warm-WSL
   # backoff: 30s -> 60s -> 120s -> ... capped at 300s while unhealthy
   $wait = $IntervalSec
   if ($failStreak -gt 1) { $wait = [Math]::Min(300, $IntervalSec * [Math]::Pow(2, [Math]::Min(4, $failStreak - 1))) }

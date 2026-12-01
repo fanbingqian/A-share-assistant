@@ -9,6 +9,7 @@
 
 const crypto = require('node:crypto');
 const financeRel = require('./finance-relevance');
+const founderRel = require('./founder-relevance');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -77,6 +78,14 @@ const NEWS_POOL_LIMIT = 200;
 const FINANCE_QUOTA = 160;
 /** 单源上限：避免单个快讯源（如华尔街见闻 160 条）独占整个池子 */
 const PER_FEED_CAP = 40;
+/**
+ * 「巨头创始人 + 特朗普」社交账号 / 相关新闻（2026-11-29 新增）。
+ * 数据源实测结论见 server/founder-relevance.js 文件头：Truth Social / X 官方端点本机 403 或需付费 key，
+ * 因此主链路为 Google News RSS 的「社交发言 → 媒体转述」，每条标 verified=false / 媒体转述。
+ * 独立配额 FOUNDER_QUOTA 保证人物新闻不被 160 条金融 + 40 单源上限挤出池子。
+ */
+const FOUNDER_FEEDS = founderRel.FEEDS;
+const FOUNDER_QUOTA = 24;
 
 /**
  * A 股政策/监管快讯源（2026-11-22 增加）。
@@ -807,7 +816,11 @@ async function fetchEastmoneyFeed(feed) {
  * ③ 剩余位置留给非金融作地缘/风险参考 ④ 总量仍 200，翻译成本不变。
  * 只做排序与截断，不删除标题、不改写事实、不预判行情。
  */
-function prioritizeNews(all) {
+function prioritizeNews(all, opts = {}) {
+  const founderEnabled = opts.founderEnabled !== false;
+  const rawQuota = Number(opts.founderQuota);
+  /* 显式 0 是合法值（关闭人物配额），不能用 `|| 默认值` 吞掉 */
+  const founderQuota = Number.isFinite(rawQuota) ? Math.max(0, Math.min(60, rawQuota)) : FOUNDER_QUOTA;
   const byTime = (a, b) => (b.publishedAt || 0) - (a.publishedAt || 0);
   const count = new Map();
   const capped = [];
@@ -818,20 +831,44 @@ function prioritizeNews(all) {
     count.set(k, c + 1);
     capped.push(n);
   }
-  const fin = capped.filter(n => n.finance && n.finance.isFinance);
-  const non = capped.filter(n => !(n.finance && n.finance.isFinance));
+  /* 三组互斥（人物优先于金融）：人物新闻独立配额，避免被 160 条金融按时间挤出池子。
+     关闭 founder 时 founder 组恒为空，逻辑退化为原来的「金融 + 其他」。 */
+  const founder = [], fin = [], non = [];
+  for (const n of capped) {
+    if (founderEnabled && n.founder && n.founder.isFounder) founder.push(n);
+    else if (n.finance && n.finance.isFinance) fin.push(n);
+    else non.push(n);
+  }
+  /* 人物组内排序：社交账号发言的媒体转述 > 强相关报道 > 仅提及人名；同档再按时间倒序。
+     用户明确要「创始人 + 特朗普的社交账号以及相关新闻」：实测全池人物新闻可达 300+ 条，
+     若只按时间取前 24 条，少量社交发言转述会被普通人物新闻全部挤掉（实测曾出现 24 条里 0 条转述）。 */
+  const founderRank = n => (n.founder && n.founder.socialEcho ? 2 : 0) +
+    (n.founder && n.founder.strength === 'strong' ? 1 : 0);
+  founder.sort((a, b) => founderRank(b) - founderRank(a) || byTime(a, b));
+  const founderKeep = founder.slice(0, founderQuota);
   const finKeep = fin.slice(0, FINANCE_QUOTA);
-  const room = Math.max(0, NEWS_POOL_LIMIT - finKeep.length);
-  return finKeep.concat(non.slice(0, room)).sort(byTime);
+  const room = Math.max(0, NEWS_POOL_LIMIT - founderKeep.length - finKeep.length);
+  return founderKeep.concat(finKeep, non.slice(0, room)).sort(byTime);
 }
 
-async function fetchNews() {
+async function fetchNews(opts = {}) {
+  const fcfg = opts.founder || {};
+  const founderEnabled = fcfg.enabled !== false;
+  const rawQuota = Number(fcfg.quota);
+  const founderQuota = Number.isFinite(rawQuota) ? Math.max(0, Math.min(60, rawQuota)) : FOUNDER_QUOTA;
+  const founderFeeds = founderEnabled ? FOUNDER_FEEDS : [];
+
   const results = await Promise.allSettled(NEWS_FEEDS.map(async f => {
     const xml = await fetchTextRetry(f.url, { timeout: 12000, headers: f.headers || {} });
     return { feed: f, items: parseFeed(xml, f) };
   }));
   const cnResults = await Promise.allSettled(CN_POLICY_FEEDS.map(f => fetchWallstreetFeed(f)));
   const jsonResults = await Promise.allSettled(CN_JSON_FEEDS.map(f => fetchEastmoneyFeed(f)));
+  /* 第四批：人物 / 社交发言媒体转述源（同为 RSS，复用 parseFeed；开关关闭时为空数组） */
+  const founderResults = await Promise.allSettled(founderFeeds.map(async f => {
+    const xml = await fetchTextRetry(f.url, { timeout: 12000, headers: f.headers || {} });
+    return { feed: f, items: parseFeed(xml, f) };
+  }));
 
   const feedHealth = {};
   const seen = new Set();
@@ -856,11 +893,18 @@ async function fetchNews() {
     const r = jsonResults[i];
     absorb(f.name, r.status === 'fulfilled' ? r.value : []);
   });
+  founderFeeds.forEach((f, i) => {
+    const r = founderResults[i];
+    absorb(f.name, r.status === 'fulfilled' ? r.value.items : []);
+  });
 
-  // 确定性金融相关性标注（零模型、可复现），供池子保留、前端筛选与覆盖率统计使用
-  for (const n of all) n.finance = financeRel.classify(n.title, n.desc || '');
+  // 确定性标注（零模型、可复现）：金融相关性 + 人物/社交转述，供池子保留、前端筛选与覆盖率统计
+  for (const n of all) {
+    n.finance = financeRel.classify(n.title, n.desc || '');
+    if (founderEnabled) n.founder = founderRel.classify(n.title, n.desc || '', { source: n.source, feed: n.feed });
+  }
 
-  const items = prioritizeNews(all);
+  const items = prioritizeNews(all, { founderEnabled, founderQuota });
   return {
     items,
     feedHealth,
@@ -872,6 +916,12 @@ async function fetchNews() {
       nonFinance: all.filter(n => !n.finance.isFinance).length,
       kept: items.length,
       keptFinance: items.filter(n => n.finance.isFinance).length,
+      founder: all.filter(n => n.founder && n.founder.isFounder).length,
+      keptFounder: items.filter(n => n.founder && n.founder.isFounder).length,
+      founderSocialEcho: all.filter(n => n.founder && n.founder.socialEcho).length,
+      founderQuota: founderQuota,
+      founderEnabled: founderEnabled,
+      founderFeeds: founderFeeds.length,
       limit: NEWS_POOL_LIMIT,
       financeQuota: FINANCE_QUOTA,
       perFeedCap: PER_FEED_CAP
@@ -883,7 +933,7 @@ module.exports = {
   fetchQuotes, fetchNews, fetchYahooHistory, fetchOverseas, fetchOverseasSina, fetchCrypto,
   matchKeywords, matchConfigured, keywordRegex, matchPolicy, fetchWallstreetFeed,
   fetchEastmoneyFeed, prioritizeNews,
-  NEWS_FEEDS, CN_POLICY_FEEDS, CN_JSON_FEEDS, NEWS_KEYWORDS, POLICY_KEYWORDS,
+  NEWS_FEEDS, CN_POLICY_FEEDS, CN_JSON_FEEDS, FOUNDER_FEEDS, NEWS_KEYWORDS, POLICY_KEYWORDS,
   SYMBOL_META, YAHOO_MAP, UA,
-  NEWS_POOL_LIMIT, FINANCE_QUOTA, PER_FEED_CAP
+  NEWS_POOL_LIMIT, FINANCE_QUOTA, PER_FEED_CAP, FOUNDER_QUOTA
 };

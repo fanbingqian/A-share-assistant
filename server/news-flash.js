@@ -2,6 +2,8 @@
 const macroOutlook = require('./macro-outlook');
 const eventAnalogy = require('./event-analogy');
 const financeRel = require('./finance-relevance');
+const founderRel = require('./founder-relevance');
+const eventLenses = require('./event-lenses');
 /**
  * news-flash.js — 「新闻快讯」板块：真实新闻聚合 + 智能体解读
  *
@@ -307,7 +309,7 @@ function decayWeight(n, nowMs, halfLifeHours) {
 /** 把内存新闻条目归一化成前端友好的结构（字段全部来自真实数据）
  *  英文消息：title / desc 保留英文原文（不被译文替换、不因清洗丢失），
  *            另附 titleZh / descZh 中文译文供对照，lang / isEn 供前端标注与分析覆盖统计。 */
-function normNews(n, i) {
+function normNews(n, i, lensOpts) {
   const rawDesc = n.desc || n.summary || '';
   const title = s(n.title || n.headline || '（无标题）', 300);
   const desc = cleanText(rawDesc, 600);
@@ -342,6 +344,47 @@ function normNews(n, i) {
     finance: (() => {
       const f = n.finance && typeof n.finance === 'object' ? n.finance : financeRel.classify(title, rawDesc);
       return { isFinance: !!f.isFinance, tags: Array.isArray(f.tags) ? f.tags.slice(0, 3) : [], hits: Array.isArray(f.hits) ? f.hits.slice(0, 4) : [] };
+    })(),
+    /* 创始人 / 社交发言转述标注：采集层已算好则沿用，缺失时按同一确定性词表兜底重算（零模型、可复现） */
+    founder: (() => {
+      const f = (n.founder && typeof n.founder === 'object')
+        ? n.founder : founderRel.classify(title, rawDesc, { source: n.source, feed: n.feed });
+      return {
+        isFounder: !!f.isFounder,
+        strength: f.strength || 'weak',
+        personNames: (Array.isArray(f.personNames) ? f.personNames : []).slice(0, 4),
+        persons: (Array.isArray(f.persons) ? f.persons : []).slice(0, 4).map(p => ({
+          id: p.id, name: p.name, role: p.role, isFounder: !!p.isFounder, status: p.status
+        })),
+        companies: (Array.isArray(f.companies) ? f.companies : []).slice(0, 4),
+        unlisted: (Array.isArray(f.unlisted) ? f.unlisted : []).slice(0, 4),
+        socialEcho: !!f.socialEcho,
+        echoHits: (Array.isArray(f.echoHits) ? f.echoHits : []).slice(0, 4),
+        via: s(f.via || '', 60),
+        sourceTier: s(f.sourceTier || 'unknown', 20),
+        claims: (Array.isArray(f.claims) ? f.claims : []).slice(0, 4),
+        verified: false,
+        narrative: true,
+        note: s(f.note || '', 200)
+      };
+    })(),
+    /* 事件分级与透镜路由（确定性层，零模型）：前端级别徽章 / 分级分布 / 口径说明的数据源。
+       注意：阈值未经校准、六透镜非标准分类，这些口径只在顶层 lensesMeta 统一声明，不逐条重复。 */
+    lenses: (() => {
+      const o = (lensOpts && typeof lensOpts === 'object') ? lensOpts : {};
+      if (o.enabled === false) return { level: null, disabled: true };
+      const a = eventLenses.analyze(n, o);
+      return {
+        level: a.level,
+        score: a.score,
+        max: a.max,
+        basis: a.basis,
+        anchorWeak: !!(a.qualify && a.qualify.anchorWeak),
+        lensEnabled: a.lensEnabledIds.length,
+        lensDisabled: (a.lenses || []).filter(x => x.status === 'disabled').length,
+        overridden: !!a.overridden,
+        routeHint: a.routeHint
+      };
     })()
   };
 }
@@ -357,17 +400,33 @@ function build(ctx) {
   const realBoards = (ctx && ctx.realBoards) || [];
   const items = Array.isArray(news.items) ? news.items : [];
   const today = bjDayOf(Date.now());
+  const lensOpts = (ctx && ctx.lensOpts) || {};
 
-  const all = items.map(normNews);
+  const all = items.map((n, i) => normNews(n, i, lensOpts));
   const todayList = all.filter(n => n.day === today);
   // 排名用「今日新闻池全量」而非仅展示的 80 条：消息收集更完整，时间衰减自动压低旧闻权重
   const rankSource = todayList.length ? todayList : all;
   // 今日无新闻时（例如盘后 / 源延迟）如实回退为「最近一批」，并在前端标注，不冒充今日
   const feedSource = todayList.length ? todayList : all.slice(0, 60);
-  const feed = feedSource
+  const baseFeed = feedSource
     .slice()
     .sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')) || (b.importance || 0) - (a.importance || 0))
     .slice(0, 80);
+  /* 人物 / 社交发言独立保底：凌晨或今日新闻稀少时，todayList 会把社交转述全部过滤掉
+     （实测 03:01 池内 19 条社交转述，前端 feed 里 0 条）。从全池按
+     「社交转述 > 强相关 > 时间」补最多 12 条；不冒充今日，卡片照常显示真实时点。 */
+  const founderRank = n => (n.founder && n.founder.socialEcho ? 2 : 0) +
+    (n.founder && n.founder.strength === 'strong' ? 1 : 0);
+  const founderKeep = all
+    .filter(n => n.founder && n.founder.isFounder)
+    .sort((a, b) => founderRank(b) - founderRank(a) ||
+      String(b.time || '').localeCompare(String(a.time || '')))
+    .slice(0, 12);
+  const feedMap = new Map();
+  for (const n of founderKeep) feedMap.set(n.id, n);
+  for (const n of baseFeed) if (feedMap.size < 80 && !feedMap.has(n.id)) feedMap.set(n.id, n);
+  const feed = [...feedMap.values()]
+    .sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')) || (b.importance || 0) - (a.importance || 0));
 
   const policyNews = (Array.isArray(pulse.policyNews) ? pulse.policyNews : []).slice(0, 40).map(p => ({
     id: s(p.id || p.title, 200), title: s(p.title, 300), desc: cleanText(p.desc, 600),
@@ -420,6 +479,14 @@ function build(ctx) {
       financeTags: all.reduce((a, n) => {
         for (const t of (n.finance && n.finance.tags) || []) a[t] = (a[t] || 0) + 1;
         return a;
+      }, {}),
+      founder: all.filter(n => n.founder && n.founder.isFounder).length,
+      founderShown: feed.filter(n => n.founder && n.founder.isFounder).length,
+      founderFeedSocialEcho: feed.filter(n => n.founder && n.founder.socialEcho).length,
+      founderSocialEcho: all.filter(n => n.founder && n.founder.socialEcho).length,
+      founderByPerson: all.reduce((a, n) => {
+        for (const p of (n.founder && n.founder.personNames) || []) a[p] = (a[p] || 0) + 1;
+        return a;
       }, {})
     },
     bias: buildBias(feed),
@@ -433,7 +500,30 @@ function build(ctx) {
     reviewQueue,
     companyClues,
     fallbackToLatest: todayList.length === 0,
-    disclaimer: '新闻标题 / 来源 / 时点均来自系统真实抓取结果；板块映射为关键词近似；消息面评分为新闻情绪方向分，非涨跌预测，不构成买卖建议。'
+    /* 人物 / 社交监控的静态口径说明（含数据源实测台账，不编造、不冒充直连账号） */
+    founderMeta: founderRel.status(),
+    /* 事件分级与透镜路由：状态 / 阈值校准声明 / 分级分布 / 汇总分簇 / 三条口径（恒返回，不依赖智能体） */
+    lensesMeta: (() => {
+      if (lensOpts.enabled === false) return { enabled: false };
+      const dist = { S: 0, A: 0, B: 0, C: 0 };
+      for (const n of all) if (n.lenses && n.lenses.level && dist[n.lenses.level] != null) dist[n.lenses.level]++;
+      const shown = { S: 0, A: 0, B: 0, C: 0 };
+      for (const n of feed) if (n.lenses && n.lenses.level && shown[n.lenses.level] != null) shown[n.lenses.level]++;
+      const cl = eventLenses.cluster(feed, { ...lensOpts, logHitRates: false });
+      return {
+        enabled: true,
+        status: eventLenses.status(lensOpts),
+        distribution: dist,
+        shownDistribution: shown,
+        cluster: { count: cl.count, clusterCount: cl.clusterCount, heterogeneous: cl.heterogeneous,
+          topShare: cl.topShare, sSingles: cl.sSingles.length, advice: cl.advice, note: cl.note },
+        multiLensPrompt: !!lensOpts.enableMultiLensPrompt,
+        caveats: eventLenses.CAVEATS,
+        standardNote: eventLenses.LENS_STANDARD_NOTE,
+        provenanceNote: eventLenses.PROVENANCE_NOTE
+      };
+    })(),
+    disclaimer: '新闻标题 / 来源 / 时点均来自系统真实抓取结果；板块映射为关键词近似；消息面评分为新闻情绪方向分，非涨跌预测，不构成买卖建议。人物与社交账号内容均为媒体转述，未经证实，不构成投资建议。事件分级与透镜路由为确定性词表代理，阈值未经校准、六透镜非标准分类，不构成效度或投资建议。'
   };
 }
 
@@ -445,7 +535,8 @@ const OUT_RULES = [
   '- 不要输出表格、图表、代码块、ASCII 图示、KPI 卡片、emoji；不要加独立的开篇段或结尾免责声明段。',
   '- 区分「新闻事实」「程序计算」「本次推测」三层，凡推测必须标注并给证伪条件。',
   '- **禁止指标罗列**：注入的程序分数、情感命中词、板块代码、统计条数、清单条目只作背景，不要逐条复述、不要列成清单、不要写成 KPI；只在与事件机制直接相关时引用其中 1–2 个。',
-  '- **以事件为主线**：先讲清发生了什么，再讲作用机制与影响判断，然后讲历史与证伪，最后才谈板块 / 标的；不要用指标或清单开篇，不要为凑字数堆砌数据。'
+  '- **以事件为主线**：先讲清发生了什么，再讲作用机制与影响判断，然后讲历史与证伪，最后才谈板块 / 标的；不要用指标或清单开篇，不要为凑字数堆砌数据。',
+  '- 若注入【人物—公司—社交发言证据链】：第二段可引用其中 1–2 条说明主体与获取方式，不得把整块证据链抄成清单；涉及人物表态时须写明「媒体转述、未经证实」。'
 ].join('\n');
 
 const HARD_RULES = [
@@ -460,7 +551,22 @@ const HARD_RULES = [
   '8. 英文新闻（标 [EN]）一律以英文原文为事实依据，中文译文只是辅助理解；引用标题 / 主体 / 数字时必须逐字引用原文，不得据译文改写、扩写或补写，也不得把外媒地缘 / 社会新闻硬映射成 A 股板块利多利空。',
   '9. 历史段只能逐字引用【历史同类情形】注入块；不得编造历史事件、年份、案例、涨跌数字或「历史上通常…」的口头结论；标注不可得时必须如实写「无历史统计可比」，并把口径限制写进解读。',
   '10.「影响判断」必须给明确结论（偏正面 / 偏承压 / 中性且分化 / 暂难判断，四选一），写清判断依据、传导路径、受益侧与承压侧、时间尺度及失效条件；不得用「可能有一定影响」这类空话，也不得写成涨跌必然性预测、点位预测或买卖指令。',
-  '11. 宏观增强段（若启用）只引用支撑结论的关键机构观点，不得把【多数方向统计】里的计数、快照字段、失效条件清单原样抄成正文列表；统计数字只作一次引用支撑结论。'
+  '11. 宏观增强段（若启用）只引用支撑结论的关键机构观点，不得把【多数方向统计】里的计数、快照字段、失效条件清单原样抄成正文列表；统计数字只作一次引用支撑结论。',
+  '12. 若注入【人物—公司—社交发言证据链】：人物与公司名称只能逐字引用该证据链，不得新增；社交账号发言一律写成「媒体转述 / 未经证实」，不得当作已确认事实、官方发布或账号原帖，不得据此推断涨跌；非上市 / 美股 / 港股主体只作主题观察，不得写成 A 股标的，不得新增任何 6 位股票代码或具体个股名称。',
+  '13. 人物表态 / 立场 / 人事类叙事属于「叙事类线索」，不是可提前布局的公司事件；第一段必须显式说明这一点，不得把社媒发言放大成板块行情依据，也不得写入日历。',
+  '14. 若注入【事件分级与透镜前提校验】：status=disabled 的视角一律不得出现；restricted 只能写「若文件如述则…」的条件式；不得把透镜名称堆成清单、不得把「分析视角」写成已证实动机、已发生结果或涨跌预测；每个展开的视角都必须带证伪条件。',
+  '15. 若注入【今日事件分簇】：不得把不同簇的事件拼成一条因果主线；异质清单不得给统一「影响判断」；S 级事件单独处理、不被整体结论覆盖；海外主体 / 外媒消息只作主题观察，不得硬接成 A 股当日涨跌原因。'
+].join('\n');
+
+/** B′：S 级「多透镜不收敛」骨架。仅在 enableMultiLensPrompt=true 且级别为 S 时追加，
+ *  明确覆盖第 10 条的「四选一强制收敛」——这是主动放弃下游可用性的产品取舍，不是学理更优。 */
+const S_MULTILENS_OUTLINE = [
+  '【本条为 S 级结构复杂事件 · 输出形式覆盖（优先级高于第 10 条）】',
+  '- 第 10 条「影响判断必须四选一收敛」对本条**不适用**：允许并列 2–3 个条件化判断，不强制收敛成一个总论；每个判断须写明「前提 / 传导路径 / 证伪条件」，并显式标注「判断」。',
+  '- 沿用原六段标题骨架，但第三段可分成 2–3 个并列的条件化判断（各自标前提），不得为了显得深刻而堆砌学科名词。',
+  '- 只展开【事件分级与透镜前提校验】里 status=enabled 的视角；restricted 视角只能写条件式；disabled 视角一个字都不许出现。',
+  '- 第六段证伪条件至少 3 条，且必须包含「结构文件 / 后续划转 / 业绩与估值兑现」类可观察信号。',
+  '- 全文不得出现目标价、买卖指令、仓位建议；不得把「不收敛」写成「因此更全面 / 更可靠」。'
 ].join('\n');
 
 function itemBlock(item) {
@@ -482,6 +588,60 @@ function itemBlock(item) {
   ].filter(Boolean).join('\n');
 }
 
+/**
+ * 人物—公司—社交发言证据链（仅当该条命中创始人 / 特朗普时注入）。
+ * 全部为系统确定性匹配输出，逐字引用、禁止扩写；社交发言强制标「媒体转述、未经证实」。
+ * 借鉴 FinRobot 的「计算 / 叙述分离 + provenance」与 FinEntity 的「逐对象判断」：
+ * 公司只在新闻原文里共现时才列出，不因提到人物就把名下所有公司全部倒出来。
+ */
+function founderBlock(item) {
+  const it = item || {};
+  /* 服务端按同一确定性词表重算：前端 POST 上来的任何标注都属不可信输入，一律不采信。
+     这样证据链与采集层完全同源、可复现，且不会被构造的请求注入人物 / 公司 / 代码。 */
+  const f = founderRel.classify(it.title || '', it.desc || '', { source: it.source, feed: it.feed });
+  if (!f.isFounder) return '';
+  const personLines = (Array.isArray(f.persons) ? f.persons : []).map(p =>
+    '- 人物：' + s(p.name, 40) + '（' + s(p.role, 80) + '）' + (p.isFounder ? '' : '〔非创始人，按真实角色表述〕'));
+  const companyLines = (Array.isArray(f.companies) ? f.companies : []).map(c =>
+    '- 关联上市主体（原文共现）：' + s(c.nameZh || c.name, 40) + ' · ' + s(c.ticker, 20) + ' · ' + s(c.listing, 10) +
+      (c.aShare ? '〔A 股主体，仅作公司识别，不进入关联标的清单〕' : '〔非 A 股，只作主题观察〕'));
+  const unlisted = (Array.isArray(f.unlisted) && f.unlisted.length)
+    ? ['- 关联非上市主体（原文共现）：' + s(f.unlisted.join('、'), 120) + '〔只作主题观察，禁止映射个股代码〕'] : [];
+  return [
+    '【人物—公司—社交发言证据链（系统确定性匹配，逐字引用，禁止扩写）】',
+    ...personLines,
+    '- 获取方式：' + s(f.via || '相关新闻报道', 60) + '；' +
+      (f.socialEcho ? '命中社交发言转述词：' + s((f.echoHits || []).join('、'), 100) : '未命中社交发言转述词，按一般相关新闻报道处理'),
+    '- 信源分级（措辞信号，非事实裁定）：' + s(f.sourceTier, 20) +
+      '；断言信号：' + s((Array.isArray(f.claims) ? f.claims.map(c => c.label).join('、') : '') || '无', 160),
+    ...companyLines,
+    ...unlisted,
+    '- 标注：verified=false（未经证实）· narrative=true（叙事类线索，不作公司事件、不得自动入历）',
+    '- 硬约束：社交账号发言一律为二手媒体转述，不得写成「已确认」「官方发布」或账号原帖；不得据此推断涨跌，不得把非上市 / 美股 / 港股主体写成 A 股标的，不得新增任何个股代码或名称。'
+  ].filter(Boolean).join('\n');
+}
+
+/** 今日整体解读用的人物线索汇总（只做汇总，不替模型下结论） */
+function founderDailyBlock(flash) {
+  const feed = (flash && Array.isArray(flash.feed)) ? flash.feed : [];
+  const hits = feed.filter(n => n.founder && n.founder.isFounder);
+  if (!hits.length) return '';
+  const byPerson = {};
+  for (const n of hits) for (const p of (n.founder.personNames || [])) byPerson[p] = (byPerson[p] || 0) + 1;
+  const persons = Object.entries(byPerson).sort((a, b) => b[1] - a[1]).slice(0, 6)
+    .map(([k, v]) => k + '(' + v + '条)').join('、');
+  const echo = hits.filter(n => n.founder.socialEcho).length;
+  return [
+    '【今日人物 / 社交发言线索汇总（系统确定性标注，逐字引用，禁止扩写）】',
+    '- 人物相关新闻：' + hits.length + ' 条；其中社交账号发言的媒体转述 ' + echo + ' 条',
+    '- 命中人物（按条数）：' + s(persons, 160),
+    '- 代表标题（逐字引用）：',
+    ...hits.slice(0, 6).map(n => '  · ' + s(n.title, 120) + '〔' + s(n.founder.via, 40) + '〕'),
+    '- 口径：全部为媒体转述 / 相关报道，verified=false，未直连社交账号；属叙事类线索，不作公司事件、不入日历；非上市 / 美股 / 港股主体只作主题观察，不构成 A 股标的推荐。',
+    '- 写今日整体解读时：只在「核心事件」段用 1–2 句点名人物线索及其二手性质，不得把社媒表态写成已确认政策或板块行情依据，不得罗列成清单。'
+  ].join('\n');
+}
+
 /** 单条新闻解读
  * 命中「官方 / 政府指数发布」事件时，注入 macro-outlook 的机构预期 +
  * 跨资产 + 多数方向快照；解读统一以「事件」为主线（事件解释 / 作用机制 /
@@ -497,6 +657,15 @@ async function interpretOne(cfg, hermes, item, relatedStocks, flash) {
 
   /* 历史同类情形：确定性统计，不依赖智能体；程序事实恒返回 */
   const analogy = eventAnalogy.build(it, {});
+  /* 人物 / 社交发言证据链：确定性匹配，仅命中人物时注入 */
+  const fb = founderBlock(it);
+  /* 事件分级与透镜路由：服务端按同一确定性词表重算（前端 POST 上来的标注一律不采信）。
+     前端 item 不含 founder 对象，这里补一次重算，社媒转述才能被正确判为 C 级线索。 */
+  const lensOpts = (cfg && cfg.eventLenses) || {};
+  const lensItem = { ...it, founder: founderRel.classify(it.title || '', it.desc || '', { source: it.source }) };
+  const la = eventLenses.analyze(lensItem, lensOpts);
+  const multiLens = lensOpts.enabled !== false && lensOpts.enableMultiLensPrompt === true && la.level === 'S';
+  const lensInjection = multiLens ? la.lensBlock : '';
 
   const q = [
     itemBlock(it),
@@ -506,13 +675,18 @@ async function interpretOne(cfg, hermes, item, relatedStocks, flash) {
     '',
     analogy.block,
     '',
+    ...(fb ? [fb, ''] : []),
+    ...(lensInjection ? [lensInjection, ''] : []),
     ...(isMacro ? [macroOutlook.promptBlock(macro), ''] : []),
-    '【任务】基于上面的新闻原文、关联标的清单、【历史同类情形】与系统注入的全局数据快照' +
+    '【任务】基于上面的新闻原文、关联标的清单、【历史同类情形】' +
+      (fb ? '、【人物—公司—社交发言证据链】' : '') +
+      (lensInjection ? '、【事件分级与透镜前提校验】' : '') + '与系统注入的全局数据快照' +
       (isMacro ? '、以及【官方指数发布事件 · 程序注入的机构预期与跨资产快照】' : '') + '，写一份以「事件」为主线的单条新闻解读。',
     '若本条标注 [EN]：事实一律以英文原文为准，中文译文仅辅助理解，不得据译文改写或扩写；外媒地缘 / 社会类新闻若无明确 A 股板块链条，须如实写「无对应 A 股板块」，不得硬凑。',
     '',
     OUT_RULES,
     ...(isMacro ? ['【本次输出形式补充】第九段内逐字引用注入的免责声明文案（放在该段末尾，不另起独立开篇或结尾段）；前六段仍遵守上面的输出形式规则。'] : []),
+    ...(multiLens ? [S_MULTILENS_OUTLINE, ''] : []),
     '- 标题骨架（顺序和文字都不要改）：',
     '## 一、这是什么事件',
     '## 二、为什么重要：作用机制',
@@ -527,10 +701,11 @@ async function interpretOne(cfg, hermes, item, relatedStocks, flash) {
     ] : []),
     isMacro
       ? '在第九段末尾另起一行写：`依据：新闻原文(来源/时点) · 历史同类统计(生成时点) · 机构预期快照(快照时点) · 全局数据快照(快照时点) · 关联标的清单(生成时点)`。'
-      : '在第六段末尾另起一行写：`依据：新闻原文(来源/时点) · 历史同类统计(生成时点) · 全局数据快照(快照时点) · 关联标的清单(生成时点)`。',
+      : '在第六段末尾另起一行写：`依据：新闻原文(来源/时点) · 历史同类统计(生成时点) · 全局数据快照(快照时点) · 关联标的清单(生成时点)' +
+        (fb ? ' · 人物证据链(生成时点)' : '') + '`。',
     '',
     '【各段内容要求】',
-    '一：用 2-3 句复述新闻里明确写出的事实（谁、做了什么、金额/数量/日期），点名原文里的公司或政策主体；并判定事件性质：新发生 / 已发生的转述 / 官方发布 / 匿名信源 / 公司层面 / 行业或宏观层面。原文没写的不要补。',
+    '一：用 2-3 句复述新闻里明确写出的事实（谁、做了什么、金额/数量/日期），点名原文里的公司或政策主体；并判定事件性质：新发生 / 已发生的转述 / 官方发布 / 匿名信源 / 公司层面 / 行业或宏观层面。原文没写的不要补。若注入了【人物—公司—社交发言证据链】，必须显式写明这是「媒体转述、未经证实的社交发言 / 人物相关报道」，属叙事类线索、不是公司事件，且不得入历。',
     '二：解释「这件事为什么会影响市场」，写 1-2 条「事件 → 中间变量 → 二级市场」的作用机制与所需前提；若属公司公告类（回购 / 停复牌 / 增减持等），必须说明它主要是公司层面信号还是行业层面信号，不要硬放大成板块行情。可引用注入的机制说明，但不得把它当成历史案例。',
     '三：给 1 个明确的影响判断（**偏正面 / 偏承压 / 中性且分化 / 暂难判断**，四选一），写清判断依据来自新闻原文还是程序快照、传导路径、受益侧与承压侧各是谁、影响的时间尺度；必须标注「判断」，不得写成涨跌必然性预测、点位或买卖指令。',
     '四：只按【历史同类情形】注入块写。先说明事件归类与统计口径，再逐字引用样本数 / T+1 / T+3 / T+5 / 超额 / 上涨概率 / 胜率，并写明这是「历史上出现过什么」而非「这次会怎样」；口径限制（ETF 代理、低样本、陈旧、非同类严格对照）逐条带上；标注不可得时如实写「无历史统计可比」，不编造任何历史案例、年份或数字。',
@@ -542,7 +717,11 @@ async function interpretOne(cfg, hermes, item, relatedStocks, flash) {
       '九：只按【多数方向统计】与【多数预测方向建议】写结论。有多数时写清方向性参考、依据机构、失效条件与反向声音；无明确多数或样本不足时，如实写「机构分歧 / 样本不足，不给单向建议」并给条件化观察框架。统计计数只引用一次支撑结论，不得把程序字段抄成清单。免责声明必须逐字引用注入文案，不得改写、缩减或省略；全文不得出现买卖指令、目标价或仓位建议。'
     ] : []),
     '',
-    HARD_RULES
+    HARD_RULES,
+    ...(la.veto && la.veto.crossBorderOnlyTheme
+      ? ['', '【反归因否决层（本条命中跨境维度）】' + la.veto.rule] : []),
+    '',
+    '【生成后出处校验（程序执行，非写作要求）】正文里出现的每个 6 位股票代码、百分比、金额数量与日期，系统都会与上面的证据块逐字比对；无出处的数字将被标为「无出处」，不得作为结论依据。'
   ].join('\n');
 
   const r = await hermes.ask(cfg, 'newsflash', q, {
@@ -557,6 +736,24 @@ async function interpretOne(cfg, hermes, item, relatedStocks, flash) {
     x.sectors = sectors;
     x.macro = macro;                 // 程序事实恒返回：智能体失败 / 未配置时前端仍可结构化展示
     x.itemTitle = s(it.title, 120);
+    /* 事件分级与透镜路由：确定性事实恒返回（不依赖模型输出） */
+    x.eventLevel = la.level;
+    x.eventLenses = {
+      level: la.level, score: la.score, max: la.max,
+      lensEnabledIds: la.lensEnabledIds,
+      standardNote: la.standardNote,
+      caveats: la.caveats,
+      calibrated: false,
+      anchorWeak: !!(la.qualify && la.qualify.anchorWeak),
+      multiLensApplied: multiLens
+    };
+    /* 修正 3 · 生成后出处校验（output rail）：正文数字 / 代码 / 日期必须能在证据块逐字追溯 */
+    if (x.ok && typeof x.text === 'string' && lensOpts.provenanceStrict !== false) {
+      x.provenance = eventLenses.verifyProvenance(x.text, {
+        blocks: [itemBlock(it), rel.block, analogy.block, fb, lensInjection].filter(Boolean),
+        allowedCodes: []
+      });
+    }
     if (x.ok) x.promptVersion = isMacro ? 'news-flash-v3-macro' : 'news-flash-v3-event';
     /* 合规兜底：方向建议必须带完整免责声明；模型输出被截断时由程序补原文，不改写文案 */
     if (isMacro && x.ok && typeof x.text === 'string' && macro.advice && macro.advice.disclaimer &&
@@ -598,6 +795,12 @@ async function interpretDaily(cfg, hermes, flash, relatedStocks) {
 
   /* 今日主线事件的历史同类情形：确定性统计，恒返回 */
   const analogy = eventAnalogy.build(null, { newsList: list });
+  /* 今日人物 / 社交发言线索汇总：确定性标注，仅在有命中时注入 */
+  const fdb = founderDailyBlock(f);
+  /* C′ 汇总分簇：异质事件禁止统一透镜，S 级单独提出做单条（证据最硬的一项，提前并进 A′） */
+  const lensOpts = (cfg && cfg.eventLenses) || {};
+  const cl = lensOpts.enabled === false ? null : eventLenses.cluster(list, { ...lensOpts, logHitRates: false });
+  const clBlock = cl ? eventLenses.summaryBlock(cl) : '';
 
   const q = [
     '【今日新闻清单（系统真实抓取，逐字使用，禁止扩写）】',
@@ -621,8 +824,12 @@ async function interpretDaily(cfg, hermes, flash, relatedStocks) {
     '',
     analogy.block,
     '',
+    ...(fdb ? [fdb, ''] : []),
+    ...(clBlock ? [clBlock, ''] : []),
     ...(isMacro ? [macroOutlook.promptBlock(macro), ''] : []),
-    '【任务】基于上面的今日新闻清单、【历史同类情形】、关联标的清单与系统注入的全局数据快照' +
+    '【任务】基于上面的今日新闻清单、【历史同类情形】' +
+      (fdb ? '、【今日人物 / 社交发言线索汇总】' : '') +
+      (clBlock ? '、【今日事件分簇】' : '') + '、关联标的清单与系统注入的全局数据快照' +
       (isMacro ? '、以及【官方指数发布事件 · 程序注入的机构预期与跨资产快照】' : '') + '，写一份以「事件」为主线的「今日新闻整体解读」。',
     '清单含大量 [EN] 英文原文消息：引用标题 / 主体 / 数字时必须逐字引用英文原文，中文译文只辅助理解；外媒地缘 / 社会新闻若无明确 A 股映射链条，不得硬凑成板块利多利空。',
     '',
@@ -641,7 +848,8 @@ async function interpretDaily(cfg, hermes, flash, relatedStocks) {
       : '在第六段末尾另起一行写：`依据：今日新闻清单(抓取时点) · 历史同类统计(生成时点) · 消息面脉冲(生成时点) · 全局数据快照(快照时点) · 关联标的清单(生成时点)`。',
     '',
     '【各段内容要求】',
-    '一：从今日清单里挑出 1-2 个真正的核心事件（逐字引用标题），说明发生了什么、主体是谁、属于新发生还是转述 / 官方发布；不要按条数罗列所有新闻，不要用统计数字开篇。',
+    '一：从今日清单里挑出 1-2 个真正的核心事件（逐字引用标题），说明发生了什么、主体是谁、属于新发生还是转述 / 官方发布；不要按条数罗列所有新闻，不要用统计数字开篇。' +
+      (clBlock ? '若【今日事件分簇】标注为异质，必须按簇分别点名核心事件，不得把不同簇拼成一条因果主线；S 级单独条目只作单独提示、不并入整体结论。' : ''),
     '二：针对核心事件写 2-3 条「事件 → 中间变量 → 二级市场」作用机制，每条引用支撑它的新闻标题与所需前提；公司公告类线索单独说明其公司层面属性，不硬放大成板块行情。',
     '三：给 1 个明确的整体影响判断（**偏正面 / 偏承压 / 中性且分化 / 暂难判断**，四选一），写清判断依据、传导路径、受益侧与承压侧、时间尺度；必须标注「判断」；并说明板块消息面评分只是新闻情绪方向分、不是涨跌预测，不得据此外推涨跌。',
     '四：只按【历史同类情形】注入块写。先说明事件归类与统计口径，再逐字引用样本数 / T+1 / T+3 / T+5 / 超额 / 上涨概率 / 胜率，并写明这是「历史上出现过什么」而非「这次会怎样」；口径限制逐条带上；标注不可得时如实写「无历史统计可比」，不编造任何历史案例、年份或数字。',
@@ -666,6 +874,9 @@ async function interpretDaily(cfg, hermes, flash, relatedStocks) {
     x.newsCount = list.length;
     x.fallbackToLatest = !!f.fallbackToLatest;
     x.macro = macro;                // 程序事实恒返回
+    /* C′ 汇总分簇：确定性事实恒返回，前端可展示「异质 / 禁止统一透镜」提示 */
+    x.cluster = cl ? { count: cl.count, clusterCount: cl.clusterCount, heterogeneous: cl.heterogeneous,
+      topShare: cl.topShare, sSingles: cl.sSingles.length, advice: cl.advice, note: cl.note } : null;
     if (x.ok) x.promptVersion = isMacro ? 'news-daily-v3-macro' : 'news-daily-v3-event';
     if (isMacro && x.ok && typeof x.text === 'string' && macro && macro.advice && macro.advice.disclaimer &&
         !x.text.includes(macro.advice.disclaimer)) {
@@ -1038,4 +1249,5 @@ async function interpretBias(cfg, hermes, flash) {
 
 module.exports = { build, interpretOne, interpretDaily, interpretBias, buildBias, buildBoardRank,
   hintSectors, boardHits, normNews, isEnglishNews, COMPANY_KW, BOARD_DEFS, BOARD_EN,
-  SECTOR_HINTS, SECTOR_HINTS_EN, RANK_PARAMS, buildMacro: macroOutlook.build };
+  SECTOR_HINTS, SECTOR_HINTS_EN, RANK_PARAMS, buildMacro: macroOutlook.build,
+  lensStatus: eventLenses.status, S_MULTILENS_OUTLINE, HARD_RULES };

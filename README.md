@@ -1054,6 +1054,216 @@ judgeXxx 形态判定（保留，规则确定性可追溯）
 - **分数不是建议**：保留免责文案，只描述同类内相对强弱，不产生买卖信号、不给目标价、不做价格预测。
 - **有效性仍待证伪**：`ic.js` 目前只检验观察池 18 只，尚未覆盖这 6 类分数（对应调研方案 B）。在接入前，不宣称本评分具备预测力。
 
+### 5.12 巨头创始人 + 特朗普：社交账号与相关新闻监控（2026-11-29 新增）
+
+> 目标：单独监控创始人 + 特朗普的**社交账号发言及其相关新闻**。核心纪律是**不冒充直连账号、不裁定真伪、不预判行情**。
+
+#### 为什么是「媒体转述」而不是「直连账号」
+
+2026-11-29 本机实测，决定了实现形态：
+
+| 通道 | 实测结果 | 结论 |
+|---|---|---|
+| `truthsocial.com/@realDonaldTrump.rss`、官方 `/api/v1/accounts/.../statuses` | **HTTP 403** | 不可直连 |
+| X(Twitter) 官方 API | 需付费 key | 不接入 |
+| 官方 **Truth API** | 2026-08-01 上线，面向机构的付费数据服务（月费最高 10 万美元） | 不接入 |
+| `stiles/trump-truth-social-archive`（CC0，96★）`data/truth_archive.json` | HTTP 200，但**最新帖停在 2026-05-02** | 仅历史参考，**不作最新快讯** |
+| Google News RSS 人物 / 社交转述查询 | HTTP 200，实测 46~100 条 / 2 天 | **主链路** |
+
+因此主链路是 **「社交发言 → 媒体转述（social echo）」**：用 4 个 Google News RSS 查询组检索被媒体转述的发言与人物相关报道，每条强制标 `verified=false` / `via=媒体转述` / `narrative=true`。这是在「零依赖、免费、无 API key、国内网络」约束下唯一可审计、不编造的落地方式。
+
+#### 实现链路
+
+```
+server/founder-relevance.js  人物→别名→公司→上市地→角色 配置表 + 歧义 guard + 确定性标注
+  ↓ 复用 calendar-gate.classifyClaims()/classifySource() 做证伪联动
+server/sources.js            4 个 FOUNDER_FEEDS + 独立配额 FOUNDER_QUOTA=24（总量仍 200）
+  ↓ 采集层给每条打 founder 标注（60 秒轮询经 keep 数组保留）
+server/news-flash.js         normNews 透传 + stats.founder* / founderMeta 台账
+  ↓ founderBlock()（单条）/ founderDailyBlock()（今日汇总），服务端重算、不采信前端标注
+web/v2/*                     「人物 / 社交」tab + 实体 / 转述 / 未证实徽章 + 口径说明行
+hermes-bridge/skills/        ashare-founder-post 技能定义二手信源解读口径
+```
+
+**独立配额**：`prioritizeNews()` 改为三组互斥（人物 → 金融 160 → 其他），人物新闻最多 24 条，
+避免被「金融优先 + 单源 40 上限」按时间倒序挤出池子。关闭 `founder.enabled` 或 `quota=0` 即退回原 20 源逻辑。
+
+#### 人物清单（需逐条人工核实，不臆造）
+
+`server/founder-relevance.js` 的 `ENTITIES` 共 12 个，每条带 `status` 与真实角色：
+
+| 人物 | 真实角色 | `status` | 关联主体 | 上市地 |
+|---|---|---|---|---|
+| 唐纳德·特朗普 | 美国现任总统 · Truth Social 发帖人 · TMTG 控股股东（**非公司创始人**） | confirmed | TMTG (DJT) | US |
+| 埃隆·马斯克 | SpaceX / xAI / Neuralink 创始人 · Tesla CEO · X 所有者 | confirmed | Tesla / SpaceX / xAI / X / Neuralink | US + 非上市 |
+| 黄仁勋 | NVIDIA 联合创始人兼 CEO | confirmed | NVIDIA | US |
+| 马克·扎克伯格 | Meta 联合创始人兼 CEO | confirmed | Meta | US |
+| 杰夫·贝索斯 | Amazon 创始人（2021 卸任 CEO）· Blue Origin 创始人 | confirmed | Amazon / Blue Origin | US + 非上市 |
+| 山姆·奥特曼 | OpenAI CEO（**非创始人**，公司未上市） | **candidate** | OpenAI | 非上市 |
+| 蒂姆·库克 | Apple CEO（**非创始人**） | **candidate** | Apple | US |
+| 任正非 | 华为创始人（未上市） | confirmed | 华为 | 非上市 |
+| 雷军 | 小米集团创始人 | confirmed | 小米集团 01810.HK | HK |
+| 王传福 | 比亚迪创始人 | confirmed | 比亚迪 002594.SZ | **CN（清单内唯一 A 股主体）** |
+| 马化腾 | 腾讯创始人 | confirmed | 腾讯 00700.HK | HK |
+| 马云 | 阿里巴巴创始人 | confirmed | 阿里巴巴 09988.HK | HK |
+
+**非创始人不得笼统称「创始人」**；`candidate` 表示头衔有争议，需用户确认后再改。
+**唯一 A 股主体（比亚迪）仅作公司主体识别**，不进入关联标的清单、不构成标的推荐。
+
+#### 防误命中与逐对象判断
+
+- 中文歧义别名带共现 guard：「奥特曼」必须搭配 `OpenAI / 山姆 / ChatGPT / 大模型…` 才算命中（避免特摄角色）；「库克」须搭配「苹果 / Apple / iPhone…」；英文绝不使用裸词 `cook` / `huang` / `tim`。
+- **逐对象判断**（借鉴 FinEntity 的 entity-level 思路）：公司只有在新闻原文里共现时才列出，
+  不会「提到马斯克就把 Tesla / SpaceX / xAI / X 全部倒出来」。
+- 非上市主体进 `unlisted[]`，只作主题观察、禁止映射个股代码；美股 / 港股主体亦然。
+- 只复用 `calendar-gate` 的两个**纯函数分类器**（`classifyClaims` / `classifySource`），**不调用整闸门**
+  （后者需要日程扫描专有字段）。历史事故用例「英伟达在黄仁勋一事上立场反转」会被标
+  `claims=opinion-or-personnel`、`sourceTier=anonymous`、`narrative=true`，即**不作公司事件、不入日历**。
+
+#### 新闻解读技能（Hermes / DeepSeek 使用）
+
+`hermes-bridge/skills/` 下现有 4 个技能，构成「筛 → 读 → 解读」三层 + 一个二手信源专用层：
+
+| 技能 | 层 | 主要内容 |
+|---|---|---|
+| `ashare-news-triage` | 前置 | 对规则召回的候选集做 `high/medium/low/noise` 价值分级、事件去重、带出处摘要；只写 `news-triage.json`，不入日历 |
+| `market-modules` | 数据 | 按需读 `agent-perception/` 快照（行情 / 板块 / 选股 / 日程 / `event-study.json`），不一次塞满提示词 |
+| `ashare-event-impact` | **解读主力** | 事件解释 → 作用机制 → 二级市场影响判断（四选一）→ 历史同类统计 → 精简观察 → 证伪条件；历史数字只能来自 `event-study.json`，不罗列指标、不编历史、不预判行情 |
+| `ashare-founder-post` | **二手信源专用（本次新增）** | 先定「媒体转述 / 相关报道 / 仅提及人名」性质；`verified=false` 恒定；逐对象判断公司；隔离非上市 / 境外主体；社媒表态默认偏「暂难判断」；宁写「无历史统计可比」也不编；至少 3 条证伪条件 |
+
+单条解读沿用 v3 六段骨架，差异只在第一段必须写明「媒体转述、未经证实、叙事类线索、不作公司事件、不得入历」；
+`HARD_RULES` 新增第 12、13 条约束人物 / 代码 / 叙事放大。
+
+#### 配置项（`data/config.json` → `server/config.js`）
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `founder.enabled` | `true` | 关掉即停用 4 个人物源与全部人物标注，退回原 20 源 |
+| `founder.quota` | `24` | 人物新闻独立配额（0~60）；`0` = 不优先保留；总量仍 200 |
+
+#### 验收
+
+`node scripts/verify-founder-news.js` → **72/72 通过**，覆盖配置表合法性、4 个源 URL、账号可达性台账、
+歧义 guard、逐对象公司判断、非上市隔离、证伪联动（含历史事故用例）、独立配额与 `quota=0` 边界、
+归一化透传、快照统计、今日新闻稀少时的人物 / 社交 feed 独立保底、解读 prompt 服务端重算
+（伪造前端标注不被采信）、前端 / 配置 / 服务静态检查。用例日期按北京时间「今天 / 昨天」动态生成，
+避免硬编码日期跨天后 `todayList` 判定失效导致假 FAIL。
+
+#### 边界与纪律
+
+- **不直连、不冒充**：程序读的是媒体转述，不是账号原帖；不得写「已直连」「官方发布」「已确认」。
+- **不裁定真伪**：`verified=false` 恒定，`sourceTier` 只是措辞信号分级，不是事实裁定。
+- **不放大成公司事件**：人物表态 / 立场 / 人事叙事不是可布局事件，不写入日历、不作板块普涨依据。
+- **不硬映射个股**：非上市 / 美股 / 港股主体只作主题观察；不新增 6 位 A 股代码，不把证据链公司名写进关联标的清单。
+- **不预判行情**：沿用项目既有纪律，不给买卖建议、目标价、涨跌预测。
+- **人物清单需人工核实**：`status=candidate` 与「非创始人」标注不得擅自改成已确认。
+- **可选后续（未做）**：若将来获得合法直连通道或付费数据授权，可在 `ACCOUNTS` 台账里新增源并保留
+  `verified=false` 与「二手 / 一手」分层；当前不做代理、Playwright、付费 API。
+
+---
+
+### 5.13 事件分级与多学科透镜路由（2026-12-01 新增，`server/event-lenses.js`）
+
+> **先说结论**：「三道门禁 + 六维校验」方向成立、骨架有外部先例，但整体是组合式创新，
+> **无同类在跑项目可对标、无外部效度验证**；阈值未经人工标注校准。因此实现按
+> 2026-11-30 核验出的 5 处修正收紧，默认只做辨识层（A′），**不改变默认解读行为**。
+
+#### 5.13.1 为什么改：外部证据核验
+
+用 `gh api` 实测 20 个候选项目的活跃度，并用正式论文 / 官方框架逐条对照：
+
+| 方案断言 | 外部对应 | 判定 |
+|---|---|---|
+| 门禁 1 事实锚点准入 | TACL 2025《Know Your Limits》Abstention 综述（query answerability）+ NVIDIA-NeMo/Guardrails `input rail`（7,610★ / 11-27 活跃）+ `daily_stock_analysis` 舆情准入过滤 | 有支撑 |
+| 门禁 2 复杂度分级路由 | RouteLLM（arXiv:2406.18665，80k 偏好数据训练路由器、明确「阈值是产品决策」） | 骨架成立，**阈值零校准** |
+| 门禁 3 透镜前提台账 | FinMFT（ICAIF'26，doi:10.1145/3858063.3858857）「机制 / 证据 / 方向性影响 / 不确定性」四维编码 | 台账结构几乎逐列对应，**六透镜清单本身无 taxonomy 背书** |
+| 否决层（反归因） | NBER WP 35481（LLM 生成协变量破坏矩条件）+ Lopez-Lira & Tang（JFE 2026 vol.184，topic modeling 分组、测量 ≠ 因果识别） | 学理最硬 |
+| 汇总分簇 | MEAD / TDT、CAMS 的 NLI 冲突链接、Multi-News「强行平滑冲突 → 幻觉」 | 证据最扎实，故提前并进 A′ |
+| 多透镜并列 | DELL / CoVe（Findings ACL 2024）、ALCE（EMNLP 2023） | **它们最终都收敛成一个预测且是「生成后验证」；本方案三道门禁全在生成前** |
+
+活跃项目实测（2026-11-30）：`ragflow` 94,933★、`TradingAgents` 124,176★、NeMo-Guardrails 7,610★、
+`guardrails-ai` 7,655★、`FinGPT` 21,742★、`FinRobot` 8,495★；国内 `daily_stock_analysis` 75,432★ / 11-29、
+`FinnewsHunter` 1,522★ / 11-10。**已归档 / 停更，不能再当「在跑项目」引用**：`microsoft/autogen`、
+`news-please`、`FinNLP`(2024-07)、`Doc2EDAG`(2020)、`FinEntity`(2024-01)、`ALCE`(2024-10)、`RouteLLM`(2024-08)。
+官方口径：里士满联储《Can ChatGPT Decipher Fedspeak?》用 500 句 × 3 人独立金标准、要求模型给解释、
+明确「不能替代人类评估者」；上财 `Fin-Eval 6.0` 专设金融严谨性（幻觉）测试；腾讯 `finLLM-Eval`
+「标的 × 时间 × 指标 + 数据库自动核验」；金融监管总局 2026-06 要求「测试工具链 + 用例集 +
+自动化测评 + 数据闭环反馈」。
+
+#### 5.13.2 三道门禁 + 六维校验（确定性实现）
+
+| 层 | 函数 | 规则 |
+|---|---|---|
+| 门禁 1 事实锚点准入 | `qualify()` | 硬门槛只有三条：主体明确 / 动作明确 / 非纯表态；**锚点缺失只标 `anchorWeak`、不硬拒**（防 over-refusal）；社媒转述 / 匿名 → 直接 C 级线索层 |
+| 门禁 2 结构复杂度 | `complexity()` / `route()` | 六维确定性计分：跨制度 ≥2 组 / 跨主体 ≥3 组 / 跨期附条件 / 控制权稀释 / 非上市 / 跨境；`≥ sThreshold` → S，`≥ aThreshold` → A，其余 B，未过门禁 1 → C |
+| 门禁 3 透镜前提校验 | `lenses()` | 六透镜各一把前提锁：①公司金融（结构维度 + 文件锚点；无文件 → `restricted`，只准写「若文件如述」）②利益相关者（跨主体）③信号理论（**纯表态 / 无成本承诺 → 硬禁用**）④政治经济学（须写「分析视角，不等于已证实动机」）⑤博弈论（**无可识别对手 → 硬禁用**）⑥行为金融（须同时写「情绪衰减快、不作依据」）；**C 级一票否决**，全部 `disabled` |
+| 否决层 | `analyze().veto` | 跨境 / 海外主体只作主题观察，不映射 A 股代码，不当 A 股当日涨跌原因 |
+| 生成后出处校验 | `verifyProvenance()` | 正文 6 位代码 / 百分比 / 金额数量 / ISO 日期必须能在证据块逐字追溯，否则标「无出处」 |
+| 汇总分簇 | `cluster()` / `summaryBlock()` | 确定性簇键（事件类别 × 主体 × 动作 × 境内外）；异质清单禁止统一透镜 / 统一主线，S 级单独提出做单条 |
+
+分级路由：**S ≥4 维** → 仅在 `enableMultiLensPrompt=true` 时切「多透镜不收敛」骨架（B′，覆盖
+`HARD_RULES #10` 的四选一强制收敛）；**A 2–3 维** → 沿用 v3 单主线；**B 0–1 维** → v3 精简；
+**C 未过门禁 1** → 仅线索。`HARD_RULES` 新增 #14（禁用透镜不得出现 / 不得堆砌学科名词）、
+#15（汇总禁统一主线 / S 级不被整体结论覆盖 / 反归因）。前端加 S/A/B/C 徽章、口径折叠条、
+解读结果的「生成后出处校验」与「今日事件分簇」提示。
+
+#### 5.13.3 五处修正（必须随输出声明）
+
+1. **六透镜降格**为「可维护的启发式视角清单」——由一次具体讨论归纳，**非完备、非互斥**
+   （利益相关者 / 政治经济学、信号 / 行为金融明显重叠）、**无权威 taxonomy 背书**，不是学科标准。
+2. **阈值必须校准**：`sThreshold=4` 是手工值，`calibrated=false` 恒定；默认 `softSignal=true`
+   （照常分级 + 记日志，不硬拦截）、可配、支持 `overrides` 人工覆盖；`sensitivity()` 输出阈值
+   2~6 的分级变化，评测脚本落盘各维命中率。拿到人工标注校准集之前不宣称效度。
+3. **补生成后事实核验轨**：`verifyProvenance()` 是确定性 output rail（对标 `finLLM-Eval` / NeMo
+   `self check facts`），不靠同一模型自产证伪条件；逐字追溯只是**词表代理级**检查。
+4. **补金标准回归集 + 评测闭环**：`data/event-lenses-golden.jsonl`（25 条，含幻觉注入 / 越界 /
+   防过拒 / 阈值 / 人工覆盖 / 已知局限）、`scripts/verify-event-lenses.js`（99/99）、
+   `scripts/eval-event-lenses.js`（离线指标 + 在线 A/B 入口）。
+5. **三条口径说破 + 防 over-refusal**：见 5.13.6。
+
+#### 5.13.4 金标准与评测（不虚构效度）
+
+| 命令 | 产出 |
+|---|---|
+| `node scripts/verify-event-lenses.js` | **99/99 通过**：三层门禁、阈值 / 覆盖 / 敏感性、逐透镜前提锁、C 级一票否决、provenance、分簇、集成（build / 单条 / 整体 / B′ 开关）、25 条金标准 |
+| `node scripts/eval-event-lenses.js` | 离线确定性指标：分级分布、透镜启用率、各维命中率、**过拒率 0 / 台账层越界率 0**、出处校验检出 3/3 且误报 0、阈值敏感性 `2→S3 / 6→S1`；落盘 `data/event-lenses-hits.jsonl`（不入库） |
+| `GMM_EVAL_LLM=1 node scripts/eval-event-lenses.js` | 在线 A′/B′ 对照（需 8765 桥接或 DeepSeek）；桥接不可用则标 `NOT_MEASURED`，**不编造数字** |
+
+三个效度指标的定义严格遵守：**幻觉率**（需人工标注校准集判定事实错误）、**编造因果率**（需
+LLM-as-judge / 人工标注）、**越界率**（输出里出现 disabled 透镜 / 目标价 / 买卖指令）；前两项
+本框架一律 `NOT_MEASURED`，只给 `unverifiedClaimRate`（词表代理，≠ 幻觉率）与
+`boundaryViolationRate`（代理）。**离线指标只证明「规则按预期触发」，不证明「解读质量变好」。**
+
+#### 5.13.5 配置项（`data/config.json` → `server/config.js`）
+
+| 配置 | 默认 | 说明 |
+|---|---|---|
+| `eventLenses.enabled` | `true` | 总开关；关掉不再计算级别 / 透镜 / 分簇，前端徽章隐藏 |
+| `eventLenses.sThreshold` | `4` | S 级六维命中阈值（2~6）；**未经校准，只作软信号** |
+| `eventLenses.aThreshold` | `2` | A 级下限 |
+| `eventLenses.softSignal` | `true` | 阈值未校准前不硬拦截，只标注 + 记日志 |
+| `eventLenses.enableMultiLensPrompt` | `false` | **B′ 开关**：S 级多透镜不收敛提示词模板；默认关，A/B 效度未实测前不改生产解读 |
+| `eventLenses.maxLenses` | `6` | 单条最多展开透镜数 |
+| `eventLenses.provenanceStrict` | `true` | 生成后出处校验 |
+| `eventLenses.logHitRates` | `true` | 命中率 / 级别分布 / over-refusal 守卫计数 |
+| `eventLenses.overrides` | `{}` | 人工覆盖 `{ 新闻id或标题前120字: 'S'\|'A'\|'B'\|'C' }`，可追溯 |
+
+#### 5.13.6 边界与纪律
+
+- **词表代理 ≠ 证据充分性**：命中「招股书 / 章程 / SEC」四字不代表真有该文件，更不代表事实已证实；
+  锚点缺失只标 `anchorWeak`，不硬拒（防 Abstention 综述明示的 **over-refusal**）。
+- **不收敛是取舍，不是学理更优**：学界主流仍是把解读收敛成可检验的结构化编码；S 级并列判断
+  是主动放弃下游可用性的产品选择。
+- **整体无同类可对标**：三层门禁逐块有先例，但「结构复杂度分级 + 多学科透镜前提校验」没有
+  在跑的同构项目，也没有外部效度验证；`calibrated=false` 恒定。
+- **已知局限（金标准 G19 已固化）**：确定性词表**不识别否定语境**——描述里写「无发行、无回购」
+  仍会命中动作词，可能把纯表态误判为有成本行动。这是词表代理的固有边界，不靠 LLM 猜测修补；
+  需要时只能补规则或人工覆盖。
+- **不预测、不建议、不编造**：级别只说明结构复杂度，不代表影响大小 / 可信度 / 投资价值；
+  不输出目标价、买卖指令、涨跌预测；跨类跨日分数不可比。
+- **未做**：方案 B（6 类选股分数接 `ic.js` 的 Rank IC 闭环）、行业 / 市值中性化、Qlib Alpha158
+  因子库、RAGFlow / FinBERT 权重引入、真实在线 A/B 效度实测。
+
 ---
 
 ## 六、告警规则与默认阈值
@@ -1136,6 +1346,13 @@ judgeXxx 形态判定（保留，规则确定性可追溯）
 | `screener.minSample` | 5 | 横截面样本下限，低于此值标「样本不足」并回退绝对阈值 |
 | `screener.winsorK` / `madScale` | 3 / 1.4826 | MAD 去极值倍数与正态换算常数 |
 | `screener.tierCuts` | `[80,50,20]` | 类内排名分位切 A/B/C/D |
+| `founder.enabled` | `true` | 巨头创始人 + 特朗普社交 / 相关新闻监控；关闭即退回原 20 源（见 5.12） |
+| `founder.quota` | `24` | 人物新闻独立配额（0~60），`0` = 不优先保留；总量仍 200 |
+| `eventLenses.enabled` | `true` | 事件分级 / 六透镜 / 汇总分簇总开关（见 5.13） |
+| `eventLenses.sThreshold` / `aThreshold` | `4` / `2` | S / A 级六维命中阈值；**未经人工标注校准，只作软信号** |
+| `eventLenses.enableMultiLensPrompt` | `false` | B′ 开关：S 级多透镜不收敛提示词模板；A/B 效度未实测前默认关 |
+| `eventLenses.provenanceStrict` | `true` | 生成后出处校验（正文数字 / 代码 / 日期逐字追溯） |
+| `eventLenses.logHitRates` / `overrides` | `true` / `{}` | 命中率日志 / 人工覆盖（可追溯） |
 
 ---
 
@@ -1152,7 +1369,10 @@ D:\WorkBuddy\projects\GlobalMarketMonitor\
 │  ├─ server.js          HTTP 服务 / SSE 推送 / 轮询调度 / 配置 API / 分析流水线
 │  ├─ fomc-calendar.js   美联储 FOMC 官方会议日历（2026 A 级已公布 / 2027–28 B 级暂定，见一·H）
 │  ├─ us-market-holidays.js  NYSE 官方休市与提前收盘日历（见一·G）
-│  ├─ sources.js         多源采集与解析（行情 + 新闻 + 历史线）
+│  ├─ sources.js         多源采集与解析（行情 + 新闻 + 历史线 + 人物社交转述源，见 5.12）
+│  ├─ founder-relevance.js  人物→别名→公司→上市地配置表 / 歧义 guard / 社交转述确定性标注（见 5.12）
+│  ├─ event-lenses.js       事件分级 / 六透镜前提校验 / 生成后出处校验 / 汇总分簇（确定性层，见 5.13）
+│  ├─ finance-relevance.js  双语词表金融相关性标注（零模型、可复现）
 │  ├─ translate.js       批量翻译、失败降级、译文落盘缓存
 │  ├─ analysis.js        情感词典 / 相关性过滤 / 事件主题 / 资产映射 / 中文综述
 │  ├─ attention.js       人气双榜热度 / 个股中文资讯 / 舆情指数 / 外围市场联动
@@ -1169,6 +1389,10 @@ D:\WorkBuddy\projects\GlobalMarketMonitor\
 │  ├─ riskoff.js         资金避险识别：L1轮动/L2风格/L3离场/L4离境 + 去向判定与证据链
 │  ├─ alerts.js          告警规则引擎（分级 / 去重 / 冷却 / 免打扰）
 │  └─ config.js          默认配置、状态与告警日志持久化
+├─ scripts\
+│  ├─ verify-event-lenses.js    事件分级 99 项验收（三层门禁 / 金标准 / 集成，见 5.13）
+│  ├─ eval-event-lenses.js      A′/B′ 评测框架（离线真实指标 + 在线 NOT_MEASURED 纪律）
+│  └─ verify-founder-news.js    人物 / 社交快讯 72 项验收（见 5.12）
 ├─ web\
 │  ├─ index.html         仪表盘结构（含市场状态与事件驱动面板、13 列观察池）
 │  ├─ styles.css         浅色研报风样式
@@ -1200,7 +1424,8 @@ D:\WorkBuddy\projects\GlobalMarketMonitor\
    ├─ valuation-cache.json   市值重估条件清单视图缓存（5 分钟 TTL）
    ├─ phase-cache.json       板块价格周期阶段统计（32 板块 / 1600 样本，6 小时 TTL，绑定观察池行业签名）
    └─ riskoff-cache.json     避险识别缓存（10 分钟 TTL）
-   └─ alerts.jsonl           告警历史日志（追加写入）
+   ├─ alerts.jsonl           告警历史日志（追加写入）
+   └─ event-lenses-golden.jsonl  事件分级金标准回归集（唯一入库的校准数据，见 5.13；评测产物 hits/eval 不入库）
 ```
 
 **API**：`GET /api/analysis`、`GET /api/stocks`、`GET /api/attention`（热度 + 外围状态）、`GET /api/style`（量能与风格）、`GET /api/events`（事件视图）、`GET /api/macro`（宏观状态）、`GET /api/limitup`（涨停结构 + 情绪周期）、`GET /api/ic`（IC 自检报告）、`GET /api/ic/lessons`（经验库 Markdown）、`GET /api/health`、`GET /api/snapshot`；`POST /api/analysis/refresh`、`POST /api/stocks/refresh`、`POST /api/style/refresh`、`POST /api/events/refresh`（强制重采公告与业绩）、`POST /api/limitup/refresh`（强制重采涨停池）、`POST /api/ic/rebuild`（补算前瞻收益并重建报告）、`GET /api/journal`（经验库总览）、`GET /api/journal/picks?date=&kind=`（定格名单）、`GET /api/journal/outcomes`（复盘明细）、`POST /api/journal/review`（立即复盘）、`POST /api/journal/audit`（审核经验）、`POST /api/journal/snapshot`（手动定格）、`GET /api/journal/live` + `POST /api/journal/live`（实时观察池，查看 / 手动刷新）、`GET /api/holdings` + `POST /api/holdings`（录入/更新持仓）+ `POST /api/holdings/delete` + `POST /api/holdings/refresh`（持仓监控）、`GET /api/cycle` + `POST /api/cycle/refresh` + `POST /api/cycle/event`（周期事件，录入人工事件）、`GET /api/flow` + `POST /api/flow/refresh`（资金主体）、`GET /api/riskoff` + `POST /api/riskoff/refresh`（避险识别）、`GET /api/edge`（预期研究聚合视图）+ `GET /api/edge/strength|valuation|phase|stack`（分项）+ `POST /api/edge/refresh`（强制重建）、`POST /api/refresh`（全量）。SSE 事件为 `analysis`、`stocks`、`style`、`events`、`macro`、`limitup`、`ic`、`journal`、`cycle`、`flow`、`riskoff`、`holdings`、`edge`，`snapshot` 内含解读、观察池、热度、外围上下文、风格上下文、事件视图、宏观状态、涨停池与 IC 报告；`/api/health` 增加 events / macro / limitup / ic 摘要。

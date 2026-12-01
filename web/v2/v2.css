@@ -1323,6 +1323,46 @@ button{cursor:pointer}
 .nf-sec-chip{background:transparent;border:1px solid var(--line);color:var(--ink3)}
 /* 金融相关性标签：用品牌色描边区分于普通主题/板块标签，近似标注、非投资建议 */
 .nf-fin-chip{background:var(--brand-soft);border:1px solid rgba(22,93,255,.22);color:var(--brand);font-weight:600}
+/* 人物 / 社交发言转述徽章（2026-11-29）：与金融标签区分，强制传达「媒体转述、未证实」 */
+.nf-entity-chip{background:rgba(124,58,237,.10);border:1px solid rgba(124,58,237,.30);color:#7c3aed;font-weight:700}
+.nf-echo-chip{background:rgba(217,119,6,.10);border:1px solid rgba(217,119,6,.34);color:#b45309;font-weight:700}
+.nf-unver-chip{background:transparent;border:1px dashed rgba(192,57,43,.55);color:#c0392b;font-weight:600}
+.nf-company-chip{background:transparent;border:1px solid var(--line);color:var(--ink2)}
+.nf-private-chip,.nf-via-chip{background:transparent;border:1px dashed var(--line);color:var(--ink3)}
+.nf-founder-note{font-size:10.5px;line-height:1.6;color:#b45309;background:rgba(217,119,6,.06);
+  border-left:2px solid rgba(217,119,6,.45);border-radius:0 4px 4px 0;padding:4px 8px;margin-top:5px}
+.nf-item.is-founder{border-left:2px solid rgba(124,58,237,.38)}
+/* 事件分级徽章 + 六透镜口径说明条（2026-12-01，light 主题）：级别只说明结构复杂度，不代表影响大小 */
+.nf-level{display:inline-flex;align-items:center;font-size:9.5px;font-weight:700;letter-spacing:.02em;
+  padding:1px 6px;border-radius:4px;line-height:1.4;white-space:nowrap;border:1px solid transparent}
+.nf-level.lv-S{color:#7c3aed;background:rgba(124,58,237,.10);border-color:rgba(124,58,237,.34)}
+.nf-level.lv-A{color:#165dff;background:rgba(22,93,255,.10);border-color:rgba(22,93,255,.28)}
+.nf-level.lv-B{color:var(--ink3);background:var(--line2);border-color:var(--line)}
+.nf-level.lv-C{color:#b45309;background:rgba(217,119,6,.10);border-color:rgba(217,119,6,.34)}
+.lens-method-note{margin:0 0 10px;padding:8px 10px;border:1px solid var(--line2);border-radius:8px;background:var(--panel)}
+.lens-method-note.hidden,.lmn-full.hidden{display:none}
+.lmn-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;font-size:10.5px}
+.lmn-tag{font-weight:700;color:var(--brand);background:var(--brand-soft);border-radius:4px;padding:1px 6px}
+.lmn-dist{display:inline-flex;gap:4px;flex-wrap:wrap}
+.lens-tag{font-size:9.5px;font-weight:700;border-radius:4px;padding:1px 5px;border:1px solid var(--line);color:var(--ink3);background:var(--line2)}
+.lens-tag.lv-S{color:#7c3aed;background:rgba(124,58,237,.10);border-color:rgba(124,58,237,.30)}
+.lens-tag.lv-A{color:#165dff;background:rgba(22,93,255,.10);border-color:rgba(22,93,255,.24)}
+.lens-tag.lv-C{color:#b45309;background:rgba(217,119,6,.10);border-color:rgba(217,119,6,.30)}
+.lmn-warn{font-size:9.5px;font-weight:600;color:#b45309;background:rgba(217,119,6,.08);
+  border:1px dashed rgba(217,119,6,.42);border-radius:4px;padding:1px 6px}
+.lmn-on{font-size:9.5px;color:#7c3aed;background:rgba(124,58,237,.08);border-radius:4px;padding:1px 6px}
+.lmn-off{font-size:9.5px;color:var(--ink3);background:var(--line2);border-radius:4px;padding:1px 6px}
+.lmn-fold{margin-left:auto;font-size:10px;color:var(--brand);background:transparent;border:0;cursor:pointer;padding:1px 4px}
+.lmn-fold:hover{text-decoration:underline}
+.lmn-full{margin-top:8px;padding-top:8px;border-top:1px solid var(--line2);font-size:10.5px;line-height:1.7;color:var(--ink2)}
+.lmn-full p{margin:0 0 6px}
+.lmn-full ul{margin:0 0 6px;padding-left:18px}
+.lmn-full li{margin-bottom:3px}
+.lmn-meta{color:var(--ink3);font-size:10px}
+.nf-prov{font-size:10.5px;line-height:1.65;border-radius:6px;padding:6px 9px;margin:8px 0;border-left:2px solid}
+.nf-prov.ok{color:var(--ink2);background:var(--line2);border-color:rgba(30,132,73,.45)}
+.nf-prov.warn{color:#b45309;background:rgba(217,119,6,.08);border-color:rgba(217,119,6,.55)}
+.nf-prov b{font-weight:700}
 .nf-lang-mini{margin-top:8px;font-size:10.5px;color:var(--ink2);line-height:1.6}
 .nf-lang-cov{margin-top:12px;padding:10px 11px;border:1px solid var(--line2);border-radius:8px;background:var(--panel)}
 .nf-lang-cov-h{font-size:12px;font-weight:700;color:var(--ink);margin-bottom:6px}

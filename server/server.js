@@ -287,14 +287,14 @@ async function doNewsTick() {
   if (newsBusy) return;
   newsBusy = true;
   try {
-    const r = await sources.fetchNews();
+    const r = await sources.fetchNews({ founder: config.founder });
     if (r.items.length) {
       // 轮询会重建 items，必须沿用上一轮的译文与分析字段，
       // 否则解读节流期间新闻列表会「退回英文」，出现中文时有时无的问题。
       const prev = new Map(latest.news.items.map(n => [n.id, n]));
       const keep = ['titleZh', 'descZh', 'translation', 'displayTitle', 'sentiment',
         'sentimentLabel', 'sentimentHits', 'relevance', 'topics', 'primaryTopic', 'directions', 'importance', 'insight',
-        'finance'];
+        'finance', 'founder'];
       const items = r.items.map(n => {
         const p = prev.get(n.id);
         if (!p) return n;
@@ -2453,7 +2453,8 @@ const server = http.createServer(async (req, res) => {
     let rep = {};
     try { rep = futureEvents.report() || {}; } catch (_) {}
     return sendJson(res, 200, newsFlash.build({ news: latest.news, pulse: newsPulse.latest() || {},
-      futureReport: rep, realBoards: nfRealBoards(), trackRank: true }));
+      futureReport: rep, realBoards: nfRealBoards(), trackRank: true,
+      lensOpts: (config && config.eventLenses) || {} }));
   }
   if (req.method === 'POST' && pathname === '/api/v2/news-flash/interpret') {
     try {
@@ -2461,7 +2462,8 @@ const server = http.createServer(async (req, res) => {
       let rep = {};
       try { rep = futureEvents.report() || {}; } catch (_) {}
       const flash = newsFlash.build({ news: latest.news, pulse: newsPulse.latest() || {},
-        futureReport: rep, realBoards: nfRealBoards(), trackRank: false });
+        futureReport: rep, realBoards: nfRealBoards(), trackRank: false,
+        lensOpts: (config && config.eventLenses) || {} });
       const mode = (body && body.mode === 'daily') ? 'daily' : (body && body.mode === 'bias') ? 'bias' : 'one';
       const out = mode === 'daily'
         ? await newsFlash.interpretDaily(config, hermes, flash, cal.relatedStocks)

@@ -882,7 +882,7 @@ function nfItemKind(n){
   return 'other';
 }
 function nfAiBtn(n){
-  const d={ title:n.title||'', desc:n.desc||'', source:n.source||'', time:n.time||'',
+  const d={ id:n.id||'', title:n.title||'', desc:n.desc||'', source:n.source||'', time:n.time||'',
     category:n.category||'', importance:n.importance||0,
     topics:(n.topics||[]).join(','), sectors:(n.sectors||[]).join(','),
     titleZh:n.titleZh||'', descZh:n.descZh||'', lang:n.lang||'', isEn:n.isEn?'1':'0',
@@ -1247,27 +1247,91 @@ async function nfInterpretBias(){
   }
 }
 $('#btnNfBiasAI')?.addEventListener('click', nfInterpretBias);
+/* 事件分级 / 六透镜口径说明条（确定性层，不依赖智能体）。
+   必须把「阈值未校准 / 六透镜非标准分类 / 三条口径」随界面可见，折叠详细内容避免占版面。 */
+function renderLensesNote(d){
+  const box=$('#newsLensesNote'); if(!box) return;
+  const m=d&&d.lensesMeta;
+  if(!m||!m.enabled){ box.classList.add('hidden'); box.innerHTML=''; return; }
+  box.classList.remove('hidden');
+  const dist=m.distribution||{};
+  const lvName={S:'结构复杂',A:'中等结构',B:'点状事实',C:'线索层'};
+  const tags=['S','A','B','C'].map(k=>'<span class="lens-tag lv-'+k+'" title="'+esc(lvName[k]||'')+'">'+k+' '+(dist[k]||0)+'</span>').join('');
+  const cl=m.cluster||{}, st=m.status||{}, hr=st.hitRates||{};
+  const caveats=(m.caveats||[]).map(x=>'<li>'+esc(x)+'</li>').join('');
+  box.innerHTML='<div class="lmn-head"><span class="lmn-tag">事件分级 · 确定性词表</span>'+
+    '<span class="lmn-dist">'+tags+'</span>'+
+    '<span class="lmn-warn" title="sThreshold 未经人工标注校准，当前只作软信号、可配、支持人工覆盖">阈值未校准 · 软信号</span>'+
+    (cl.heterogeneous?'<span class="lmn-warn" title="'+esc(cl.advice||'')+'">今日异质 '+esc(cl.clusterCount)+' 簇 · 禁统一透镜</span>':'')+
+    (m.multiLensPrompt?'<span class="lmn-on">S 级多透镜模板已开启</span>':'<span class="lmn-off">S 级多透镜模板关闭（默认）</span>')+
+    '<button type="button" class="lmn-fold" aria-expanded="false">口径与边界 ▾</button></div>'+
+    '<div class="lmn-full hidden">'+
+      '<p><b>非标准分类：</b>'+esc(m.standardNote||'')+'</p>'+
+      '<ul>'+caveats+'</ul>'+
+      '<p><b>出处校验：</b>'+esc(m.provenanceNote||'')+'</p>'+
+      (cl.advice?'<p><b>汇总规则：</b>'+esc(cl.advice)+'</p>':'')+
+      '<p class="lmn-meta">六维命中率 '+esc(JSON.stringify(hr.byDim||{}))+
+        ' · 累计 '+(hr.samples||0)+' 次判定（跨快照累计，仅作校准线索，非效度证据）'+
+        ' · S 级单独条目 '+(cl.sSingles||0)+' 条</p>'+
+    '</div>';
+}
+/* 口径说明条折叠：独立委托，避免与卡片内其它点击冲突 */
+document.addEventListener('click', e=>{
+  const b=e.target.closest && e.target.closest('.lmn-fold'); if(!b) return;
+  const note=b.closest('.lens-method-note'), full=note&&note.querySelector('.lmn-full');
+  if(!full) return;
+  full.classList.toggle('hidden');
+  const open=!full.classList.contains('hidden');
+  b.setAttribute('aria-expanded',open?'true':'false');
+  b.textContent=open?'收起 ▴':'口径与边界 ▾';
+});
 function renderNewsFeed(){
   const box=$('#newsFeedBox'); if(!box||!nfData) return;
   const all=nfData.feed||[];
-  /* 「金融」是跨类别的主题筛选（不与政策/公司公告/其他互斥），其余沿用单选分类 */
+  /* 「金融」「人物/社交」是跨类别的主题筛选（不与政策/公司公告/其他互斥），其余沿用单选分类 */
   const list=nfKind==='all'?all
     :nfKind==='finance'?all.filter(n=>n.finance&&n.finance.isFinance)
+    :nfKind==='founder'?all.filter(n=>n.founder&&n.founder.isFounder)
     :all.filter(n=>nfItemKind(n)===nfKind);
   const meta=$('#newsFeedMeta');
   const finCount=all.filter(n=>n.finance&&n.finance.isFinance).length;
   const finPct=all.length?Math.round(finCount/all.length*100):0;
-  if(meta) meta.textContent='共 '+all.length+' 条 · 金融相关 '+finCount+' 条（'+finPct+'%） · 当前显示 '+
-    list.length+' 条 · 英文原文 '+all.filter(n=>n.isEn).length+' 条（保留原文 + 中译对照）';
+  const fndCount=all.filter(n=>n.founder&&n.founder.isFounder).length;
+  const echoCount=all.filter(n=>n.founder&&n.founder.socialEcho).length;
+  const lm=nfData&&nfData.lensesMeta;
+  const dd=(lm&&lm.distribution)||{};
+  const lvTxt=(lm&&lm.enabled)?' · 事件分级 S'+(dd.S||0)+'/A'+(dd.A||0)+'/B'+(dd.B||0)+'/C'+(dd.C||0)+
+    '（阈值未校准，仅作软信号）':'';
+  if(meta) meta.textContent='共 '+all.length+' 条 · 金融相关 '+finCount+' 条（'+finPct+'%） · 人物/社交 '+
+    fndCount+' 条（社交发言转述 '+echoCount+' 条） · 当前显示 '+list.length+' 条 · 英文原文 '+
+    all.filter(n=>n.isEn).length+' 条（保留原文 + 中译对照）'+lvTxt;
   if(!list.length){ box.innerHTML='<div class="empty">该分类下暂无新闻</div>'; return; }
   box.innerHTML=list.map((n,i)=>{
     const kind=nfItemKind(n), tag=kind==='company'?'公司公告':kind==='policy'?'政策':'其他';
     const link=n.link?'<a href="'+esc(n.link)+'" target="_blank" rel="noopener">原文 ↗</a>':'';
+    /* 事件级别徽章：只说明结构复杂度分级，不代表影响大小、可信度或投资价值 */
+    const lv=(n.lenses&&n.lenses.level)||null;
+    const lvName={S:'结构复杂',A:'中等结构',B:'点状事实',C:'线索层'};
+    const lvBadge=(lv&&lm&&lm.enabled)?'<span class="nf-level lv-'+lv+'" title="六维命中 '+(n.lenses.score||0)+'/'+(n.lenses.max||6)+
+      ' · '+esc(n.lenses.basis||'')+' · 阈值未校准、六透镜非标准分类；级别只说明结构复杂度，不代表影响大小或投资价值">'+
+      lv+' 级 · '+(lvName[lv]||'')+'</span>':'';
     const topics=(n.topics||[]).length?'<span class="nf-topic">'+esc(n.topics.slice(0,3).join(' / '))+'</span>':'';
     const secChips=(n.sectors||[]).slice(0,4).map(x=>'<span class="nf-topic nf-sec-chip">'+esc(x)+'</span>').join('');
     /* 金融相关性标签：词表近似标注，只说明主题归属，不代表对 A 股有影响、不构成建议 */
     const finChips=(n.finance&&n.finance.isFinance?(n.finance.tags||[]):[]).slice(0,2)
       .map(x=>'<span class="nf-topic nf-fin-chip" title="金融相关性为双语词表近似标注，仅说明主题归属，不构成投资建议">'+esc(x)+'</span>').join('');
+    /* 人物 / 社交发言转述徽章：全部标「媒体转述、未证实」，绝不冒充账号原帖或已确认事实 */
+    const fd=n.founder||{};
+    const personChips=(fd.isFounder?(fd.personNames||[]):[]).slice(0,2)
+      .map(p=>'<span class="nf-topic nf-entity-chip person" title="人物相关新闻 · 身份/角色为配置近似映射，需人工核实；社交发言均属媒体转述">'+esc(p)+'</span>').join('');
+    const echoChip=fd.socialEcho?'<span class="nf-topic nf-echo-chip" title="社交账号发言的媒体转述，未经证实；非账号原帖、非已确认事实">社交发言 · 媒体转述</span>':'';
+    const unverChip=fd.isFounder?'<span class="nf-topic nf-unver-chip" title="verified=false · 叙事类线索，不作公司事件、不得自动入历">未证实</span>':'';
+    const companyChips=(fd.isFounder?(fd.companies||[]):[]).slice(0,2)
+      .map(c=>'<span class="nf-topic nf-company-chip" title="'+esc(c.listing||'')+' · 原文共现的上市主体；非 A 股主体只作主题观察，不构成标的推荐">'+esc(c.nameZh||c.name)+'</span>').join('');
+    const unlistedChip=(fd.isFounder&&(fd.unlisted||[]).length)?'<span class="nf-topic nf-private-chip" title="非上市主体：只作主题观察，禁止映射个股代码">涉及非上市主体 '+(fd.unlisted||[]).length+'</span>':'';
+    const tierChip=fd.isFounder?'<span class="nf-topic nf-via-chip" title="程序按措辞信号分级，非事实裁定">信源 '+esc(fd.sourceTier||'unknown')+'</span>':'';
+    const fdNote=fd.isFounder?'<div class="nf-founder-note">人物 / 社交线索 · '+esc(fd.via||'相关新闻报道')+
+      ' · 媒体转述、未经证实 · 叙事类线索，不作公司事件或入历依据</div>':'';
     /* 英文消息：主标题 / 摘要一律保留英文原文，中文译文只作对照，不替换原文 */
     const enTag=n.isEn?'<span class="nf-lang en" title="英文原文消息：事实以原文为准，中译仅辅助理解">EN 原文</span>':'';
     const zhTitle=n.titleZh?'<div class="nf-zh"><span class="nf-zh-cap">中译</span>'+esc(n.titleZh)+'</div>':'';
@@ -1286,17 +1350,17 @@ function renderNewsFeed(){
       (hits?'<span class="nf-ana-hits">'+hits+'</span>':'')+
       (boards?'<span class="nf-ana-boards"><i>板块</i>'+boards+'</span>':'')+
       (!boards&&!hits?'<span class="note">词典未命中 / 无对应 A 股板块，不硬凑</span>':'')+'</div>';
-    return '<div class="nf-item'+(n.isEn?' is-en':'')+'">'+
-      '<div class="nf-item-top">'+enTag+'<span class="nf-kind '+kind+'">'+tag+'</span>'+
+    return '<div class="nf-item'+(n.isEn?' is-en':'')+(fd.isFounder?' is-founder':'')+'">'+
+      '<div class="nf-item-top">'+enTag+lvBadge+personChips+echoChip+unverChip+'<span class="nf-kind '+kind+'">'+tag+'</span>'+
         (n.alert?'<span class="nf-alert">高影响</span>':'')+
         '<span class="nf-time">'+esc(n.time||'时点未注明')+'</span>'+
         '<span class="nf-src">'+esc(n.source||'')+'</span></div>'+
       '<div class="nf-title">'+esc(n.title)+'</div>'+
-      zhTitle+
+      zhTitle+fdNote+
       (n.desc?'<div class="nf-desc">'+esc(n.desc)+'</div>':'')+
       zhDesc+
       analysis+
-      '<div class="nf-foot">'+finChips+topics+secChips+'<span>重要性 '+(n.importance||0)+'</span>'+link+'</div>'+
+      '<div class="nf-foot">'+finChips+topics+secChips+companyChips+unlistedChip+tierChip+'<span>重要性 '+(n.importance||0)+'</span>'+link+'</div>'+
       '<div class="nf-ai-wrap">'+nfAiBtn(n)+'</div>'+
       '<div class="nf-ai-slot"></div>'+
     '</div>';
@@ -1308,6 +1372,7 @@ async function loadNewsFlash(){
   if(!r.ok){ box.innerHTML='<div class="empty">新闻读取失败：'+esc(r.error||'')+'</div>'; return; }
   nfData=r;
   renderNfMonitor(r);
+  renderLensesNote(r);
   renderNewsFeed();
 }
 /* 单条解读：捕获阶段委托，避免与卡片内其它点击冲突 */
@@ -1338,7 +1403,7 @@ function renderHistoricalCard(h){
 }
 async function nfInterpretOne(btn){
   const jparse=(v,fb)=>{ try{ return JSON.parse(v||'null')||fb; }catch(_){ return fb; } };
-  const item={ title:btn.dataset.title||'', desc:btn.dataset.desc||'', source:btn.dataset.source||'',
+  const item={ id:btn.dataset.id||'', title:btn.dataset.title||'', desc:btn.dataset.desc||'', source:btn.dataset.source||'',
     time:btn.dataset.time||'', category:btn.dataset.category||'',
     importance:Number(btn.dataset.importance||0),
     topics:(btn.dataset.topics||'').split(',').filter(Boolean),
@@ -1362,9 +1427,15 @@ async function nfInterpretOne(btn){
     const macroHtml=(r.macro&&r.macro.detected&&window.MacroRender)
       ? window.MacroRender.render(r.macro) : '';
     const haHtml=r.historicalCard?renderHistoricalCard(r.historicalCard):'';
+    /* 生成后出处校验（output rail）：程序执行，不依赖模型自述；无出处数字一律标出 */
+    const lvHtml=r.eventLevel?'<span class="nf-level lv-'+esc(r.eventLevel)+'" title="事件结构复杂度分级；阈值未校准、仅作软信号">事件 '+esc(r.eventLevel)+' 级</span>':'';
+    const provHtml=(r.provenance&&!r.provenance.pass)
+      ? '<div class="nf-prov warn"><b>生成后出处校验</b>：'+esc((r.provenance.unverified||[]).slice(0,8).join('、'))+
+        ' 等 '+r.provenance.checked+' 处数字 / 代码在证据块无出处，已标为「无出处」，不得作为结论依据。'+esc(r.provenance.note||'')+'</div>'
+      : (r.provenance?'<div class="nf-prov ok"><b>生成后出处校验</b>：正文数字 / 代码 / 日期均可逐字追溯（仍不等于事实为真）。</div>':'');
     if(r.ok && r.text){
       const html=window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text);
-      slot.innerHTML=macroHtml+haHtml+'<div class="nf-report open">'+
+      slot.innerHTML=macroHtml+haHtml+lvHtml+provHtml+'<div class="nf-report open">'+
         '<div class="nf-report-head" role="button" tabindex="0" aria-expanded="true">'+
           '<span class="nf-report-ico">▾</span><b>智能体解读（事件中心 · 含历史同类情形）'+(macroHtml?' + 官方指数发布增强':'')+'</b>'+
           '<span class="nf-report-meta">'+esc(r.promptVersion||'news-flash-v3-event')+' · '+esc(r.backend||'')+'</span>'+
@@ -1393,10 +1464,15 @@ async function nfInterpretDaily(){
     const macroHtml=(r.macro&&r.macro.detected&&window.MacroRender)
       ? window.MacroRender.render(r.macro) : '';
     const haHtml=r.historicalCard?renderHistoricalCard(r.historicalCard):'';
+    /* C′ 汇总分簇：异质清单必须显式提示「禁止统一透镜 / 统一主线」 */
+    const clHtml=r.cluster?'<div class="nf-prov '+(r.cluster.heterogeneous?'warn':'ok')+'"><b>今日事件分簇</b>：'+
+      r.cluster.count+' 条 / '+r.cluster.clusterCount+' 簇'+
+      (r.cluster.heterogeneous?'（异质 · 禁止统一透镜与统一主线）':'（相对同质）')+
+      ' · S 级单独 '+r.cluster.sSingles+' 条。'+esc(r.cluster.advice||'')+'</div>':'';
     if(r.ok && r.text){
       const body=window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text);
-      if(text) text.innerHTML=macroHtml+haHtml+body;
-      if(meta) meta.textContent='今日新闻 '+(r.newsCount||0)+' 条 · '+esc(r.promptVersion||'news-daily-v3-event')+' · '+esc(r.backend||'')+(macroHtml?' · 含官方指数发布增强':' · 含历史同类统计');
+      if(text) text.innerHTML=macroHtml+haHtml+clHtml+body;
+      if(meta) meta.textContent='今日新闻 '+(r.newsCount||0)+' 条 · '+esc(r.promptVersion||'news-daily-v3-event')+' · '+esc(r.backend||'')+(macroHtml?' · 含官方指数发布增强':' · 含历史同类统计')+(r.cluster?' · 分簇 '+r.cluster.clusterCount+' 组':'');
     }else{
       if(text) text.innerHTML=macroHtml+haHtml+'<div class="empty">解读失败：'+esc(r.error||'智能体未返回内容')+'</div>';
       if(meta) meta.textContent='生成失败';

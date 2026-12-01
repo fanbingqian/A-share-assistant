@@ -47,6 +47,26 @@ const DEFAULT_CONFIG = {
     tierCuts: [80, 50, 20],// 按本类内排名分位(%)切 A/B/C/D
     zSigma: 3               // zscore 模式下 ±zSigma σ 映射到 0/100
   },
+  founder: {
+    // 「巨头创始人 + 特朗普」社交账号 / 相关新闻监控（2026-11-29 新增）
+    // 数据源为 Google News RSS 的「社交发言 → 媒体转述」；Truth Social / X 官方端点本机实测 403 或需付费 key，
+    // 不直连、不冒充账号原帖；每条标 verified=false / 媒体转述 / 叙事类线索。详见 server/founder-relevance.js。
+    enabled: true,          // 关掉即退回原来的 20 个源，人物源与标注全部停用
+    quota: 24               // 人物新闻独立配额（0~60），总量仍 200，避免被 160 条金融挤出
+  },
+  eventLenses: {
+    // 事件分级与多学科透镜路由（2026-12-01 新增，确定性层，见 README 5.13 / server/event-lenses.js）
+    // 重要：sThreshold 未经人工标注校准，只作软信号；六透镜为非标准启发式清单，无 taxonomy 背书。
+    enabled: true,            // 总开关；关掉即不再计算级别 / 透镜 / 分簇（前端徽章也隐藏）
+    sThreshold: 4,            // S 级：六维命中 ≥ 此值（2~6 可调，须用金标准回归集校准后再定值）
+    aThreshold: 2,            // A 级：六维命中 ≥ 此值，沿用 v3 单主线
+    softSignal: true,         // 阈值未校准前不硬拦截，只标注 + 记命中率日志
+    enableMultiLensPrompt: false, // B′：S 级「多透镜不收敛」提示词模板；默认关，A/B 效度未实测前不改生产解读
+    maxLenses: 6,             // 单条最多展开的透镜数
+    provenanceStrict: true,   // 修正 3：生成后出处校验（正文数字 / 代码 / 主体逐字追溯）
+    logHitRates: true,        // 修正 2：各维命中率 / 级别分布 / over-refusal 守卫计数
+    overrides: {}             // 修正 2：人工覆盖 { 新闻id或标题前120字: 'S'|'A'|'B'|'C' }，可追溯
+  },
   attention: {
     enabled: true,          // 个股关注度热度（东财人气榜 + 同花顺热榜）与个股舆情
     refreshMin: 5           // 热榜轮询间隔（分钟），非交易时段自动放宽 6 倍
