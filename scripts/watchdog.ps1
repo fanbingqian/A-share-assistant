@@ -95,24 +95,25 @@ function Test-BridgeHealth {
   } catch { return $false }
 }
 
-# If Ubuntu is Stopped, start a hidden long-lived `wsl.exe ... sleep 86400` client so
-# the distro stays Running (an active Windows-side client prevents idle shutdown).
-# 60s throttle prevents stacking multiple sleep clients during the ~4s cold-boot window.
+# Hold one long-lived `wsl.exe ... sleep 86400` client so Ubuntu stays Running
+# (an active Windows-side client prevents WSL idle shutdown).
+# NOTE: do NOT decide from `wsl -l -v` text. Its UTF-16 output contains NUL bytes
+# in a non-interactive scheduled-task session, so 'Ubuntu\s+Running' never matches
+# there and a new sleep client was spawned every minute (124 stacked processes).
+# Checking for an existing keep-alive client is both cheaper and reliable.
 function Warm-WSL {
   try {
     $wsl = Get-Command wsl.exe -ErrorAction SilentlyContinue
     if (-not $wsl) { Write-Log 'WSL keep-alive skipped: wsl.exe not found'; return }
+    $clients = @(Get-CimInstance Win32_Process -Filter "Name='wsl.exe'" -ErrorAction SilentlyContinue |
+                 Where-Object { $_.CommandLine -match 'sleep 86400' })
+    if ($clients.Count -ge 1) { return }   # already held Running, nothing to do
     $now = [double][DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     $last = 0
     if (Test-Path $WslKeepAliveLog) {
       [double]::TryParse((Get-Content $WslKeepAliveLog -Raw -ErrorAction SilentlyContinue), [ref]$last) | Out-Null
     }
-    if (($now - $last) -lt $WslKeepAliveSec) { return }   # throttle
-    $state = (& wsl.exe -l -v 2>$null) -join ' '
-    if ($state -match 'Ubuntu\s+Running') {
-      Set-Content -Path $WslKeepAliveLog -Value ([string]$now) -Encoding ASCII
-      return
-    }
+    if (($now - $last) -lt $WslKeepAliveSec) { return }   # throttle cold-boot window
     $cmdLine = 'cmd.exe /c wsl.exe -d ' + $WslDistro + ' --exec sleep 86400 >nul 2>&1'
     $ws = New-Object -ComObject WScript.Shell
     $ws.Run($cmdLine, 0, $false) | Out-Null   # async hidden, holds WSL Running
