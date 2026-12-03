@@ -41,6 +41,7 @@ const agent = require('./agent');
 const emtx = require('./emtx');
 /* ===== v2 新外壳模块（Hermes 核心智能体贯穿）===== */
 const hermes = require('./hermes');
+const hermesStream = require('./hermes-stream');
 const cal = require('./calendar');
 const daily = require('./daily');
 const portfolio = require('./portfolio');
@@ -2501,6 +2502,76 @@ const server = http.createServer(async (req, res) => {
   }
   // 独立智能体式新闻解读：会话态 agent loop（自主调工具取证 + 思考时间线 + 可写回结果）
   // 与上面 oneshot 路由并存：前端「深度解读」入口走这条；老入口保持不动，可随时回退。
+  /* 官方 Hermes 全能力解读：原生 web/browser/terminal/skills/memory + MCP 项目数据 */
+  if (req.method === 'POST' && pathname === '/api/v2/news-flash/interpret/hermes') {
+    let closed = false;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    req.on('close', () => { closed = true; });
+    const sse = (event, data) => {
+      if (closed || res.writableEnded) return;
+      try { res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); } catch (_) {}
+    };
+    try {
+      const body = await readBody(req);
+      const it = (body && body.item) || {};
+      if (!it.title && !it.desc) { sse('error', { message: '缺少新闻原文' }); res.end(); return; }
+      const evidence = newsFlash.itemBlock(it);
+      const sectors = Array.isArray(it.sectors) && it.sectors.length ? it.sectors : newsFlash.hintSectors(it.title, it.desc, it.titleZh);
+      const rel = cal.relatedStocks(sectors);
+      const session = hermesStream.safeSession(body.sessionId || ('nfi-' + (it.id || Date.now().toString(36))));
+      const taskPrompt = [
+        '你是一名独立研判智能体。你拥有官方 Hermes 的全部原生能力：web_search 联网搜索、browser 网页浏览、terminal、file、skills、memory、delegation，以及 MCP 工具 market_modules（可查询本系统的板块/快照/事件/标的/日历等所有数据）。',
+        '请先根据任务自行判断需要哪些证据，主动调用相应工具取证——包括必要时联网搜索交叉验证新闻事实，以及通过 mcp__market_modules__* 查询本系统真实板块数据。不要只依据下面给出的文字作答。',
+        '',
+        '【任务纪律（必须遵守）】',
+        newsFlash.HARD_RULES,
+        '',
+        '【新闻证据（原文，逐字引用，不可编造）】',
+        evidence,
+        '',
+        '【本系统关联标的（真实数据，逐字引用，禁止新增）】',
+        rel.block || '（关联标的清单不可用）',
+        '',
+        '【输出骨架：六段式单条新闻深度解读】',
+        '一、这是什么事件 / 二、为什么重要：作用机制 / 三、对二级市场的影响判断 / 四、历史同类情形 / 五、板块与标的观察 / 六、证伪条件与风险。',
+        '每个数字、代码、名称都要在取证工具或新闻原文里有出处；联网信息与项目数据要标注来源与时点；查不到就直说，禁止编造。',
+        '',
+        '解读这条新闻：' + String(it.title || '').slice(0, 300)
+      ].join('\n');
+      sse('meta', { phase: 'start', backend: 'hermes-official', sessionId: session, taskKind: 'news-interpret' });
+      const result = await hermesStream.run({
+        query: taskPrompt, session,
+        emit: (event, data) => sse(event, data)
+      });
+      if (!result.ok) {
+        sse('error', { message: result.error || 'Hermes 未返回内容', fallback: true });
+        if (!closed && !res.writableEnded) res.end();
+        return;
+      }
+      try {
+        const rec = { ts: new Date().toISOString(), module: '新闻深度解读',
+          question: String(it.title || '').slice(0, 300), answer: String(result.text || '').slice(0, 8000),
+          backend: 'hermes-official', ok: true, elapsedMs: result.elapsedMs || null,
+          sessionId: result.sessionId || session,
+          traceTools: (result.tools || []).map(x => x.name) };
+        fs.mkdirSync(path.dirname(CHAT_FILE), { recursive: true });
+        fs.appendFileSync(CHAT_FILE, JSON.stringify(rec) + '\n', 'utf8');
+      } catch (e) { console.warn('[hermes-interpret-persist]', e.message); }
+      sse('meta', { sessionId: result.sessionId || session, backend: 'hermes-official',
+        toolCalls: (result.tools || []).length, elapsedMs: result.elapsedMs,
+        taskKind: 'news-interpret', tokens: result.tokens || null });
+      if (!closed && !res.writableEnded) res.end();
+    } catch (e) {
+      sse('error', { message: e.message, fallback: true });
+      if (!closed && !res.writableEnded) res.end();
+    }
+    return;
+  }
   if (req.method === 'POST' && pathname === '/api/v2/news-flash/interpret/stream') {
     let closed = false;
     res.writeHead(200, {

@@ -1418,25 +1418,28 @@ async function nfInterpretOne(btn){
   if(btn.classList.contains('loading')) return;
   btn.classList.add('loading');
   const AU=window.AgentUI||{};
-  slot.innerHTML='<div class="nf-ai-loading"><span class="event-ai-spin"></span>'+
-    '独立智能体正在解读（自主调工具取证 · 思考过程可见）…<br>'+
-    '<span class="event-ai-hint">会话态 agent loop · 请勿关闭页面</span></div><div class="nf-ai-stream"></div>';
-  const streamSlot=slot.querySelector('.nf-ai-stream');
-  const thinking=(AU.appendThinking&&AU.appendThinking(streamSlot,{title:'思考过程 · 自主取证'}))||null;
-  const timeline=(AU.appendToolTimeline&&AU.appendToolTimeline(streamSlot))||null;
-  try{
-    const resp=await fetch('/api/v2/news-flash/interpret/stream',{
-      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({item})
-    });
+
+  const setupStream=(label)=>{
+    slot.innerHTML='<div class="nf-ai-loading"><span class="event-ai-spin"></span>'+esc(label)+
+      '…<br><span class="event-ai-hint">官方 Hermes · 联网搜索 + 项目数据交叉核验 · 通常需 1–3 分钟，请勿关闭页面</span></div><div class="nf-ai-stream"></div>';
+    const ss=slot.querySelector('.nf-ai-stream');
+    const th=(AU.appendThinking&&AU.appendThinking(ss,{title:'思考过程 · 自主取证'}))||null;
+    const tl=(AU.appendToolTimeline&&AU.appendToolTimeline(ss))||null;
+    return { slot:ss, thinking:th, timeline:tl };
+  };
+  // 消费一条 SSE 流；返回 {ok, answer, meta, error}
+  const consume=async(url,ui)=>{
+    const resp=await fetch(url,{ method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({item}) });
     if(!resp.ok||!resp.body) throw new Error('HTTP '+resp.status);
     const reader=resp.body.getReader(), dec=new TextDecoder();
     let buf='', answer='', meta=null, errMsg=null;
     const handle=(ev,data)=>{
-      if(ev==='thinking'&&thinking) thinking.add(data.text,data.phase);
-      else if(ev==='reasoning'&&thinking) thinking.reasoning(data.text);
-      else if(ev==='tool.started'&&timeline) timeline.start(data);
-      else if(ev==='tool.completed'&&timeline) timeline.done(data);
-      else if(ev==='delta') answer=data.text||answer;
+      if(ev==='thinking'&&ui.thinking) ui.thinking.add(data.text,data.phase);
+      else if(ev==='reasoning'&&ui.thinking) ui.thinking.reasoning(data.text);
+      else if(ev==='tool.started'&&ui.timeline) ui.timeline.start(data);
+      else if(ev==='tool.completed'&&ui.timeline) ui.timeline.done(data);
+      else if(ev==='delta') answer=data.text||answer; // 两套后端 delta 均为累积全量文本
+      else if(ev==='done'&&data.text) answer=data.text; // Hermes done 带完整文本，兜底
       else if(ev==='meta') meta=data;
       else if(ev==='error') errMsg=data.message;
     };
@@ -1455,33 +1458,50 @@ async function nfInterpretOne(btn){
         if(payload){ try{ handle(ev,JSON.parse(payload)); }catch(_){} }
       }
     }
-    if(thinking) thinking.finish();
-    if(timeline) timeline.finish();
+    if(ui.thinking) ui.thinking.finish();
+    if(ui.timeline) ui.timeline.finish();
     const loadEl=slot.querySelector('.nf-ai-loading'); if(loadEl) loadEl.remove();
-    if(errMsg&&!answer){ slot.innerHTML='<div class="empty">解读失败：'+esc(errMsg)+'</div>'; return; }
-    if(!answer) throw new Error('智能体未返回内容');
+    return (answer&&!errMsg) ? {ok:true,answer,meta} : {ok:false,error:errMsg||'智能体未返回内容'};
+  };
+  const render=(ui,answer,meta)=>{
     const html=window.MarkdownLite?window.MarkdownLite.render(answer):esc(answer);
+    const be=meta&&meta.backend==='hermes-official'?'官方 Hermes（全能力）':'agent-loop';
     const report='<div class="nf-report open">'+
       '<div class="nf-report-head" role="button" tabindex="0" aria-expanded="true">'+
-        '<span class="nf-report-ico">▾</span><b>独立智能体解读（工具取证 · 含历史同类情形）</b>'+
-        '<span class="nf-report-meta">agent-loop · '+(meta&&meta.toolCalls||0)+' 次工具 · '+((meta&&meta.elapsedMs)||0)+'ms</span>'+
+        '<span class="nf-report-ico">▾</span><b>独立智能体解读（联网 + 项目数据取证 · 含历史同类情形）</b>'+
+        '<span class="nf-report-meta">'+esc(be)+' · '+(meta&&meta.toolCalls||0)+' 次工具 · '+((meta&&meta.elapsedMs)||0)+'ms</span>'+
         '<button type="button" class="nf-fold-btn">收起 ▴</button></div>'+
       '<div class="ai-text nf-report-text md-body">'+html+'</div></div>';
-    streamSlot.insertAdjacentHTML('beforeend',report);
+    ui.slot.insertAdjacentHTML('beforeend',report);
     const lab=btn.querySelector('.nf-ai-label'); if(lab) lab.textContent='重新解读这条';
-  }catch(err){
-    streamSlot.insertAdjacentHTML('beforeend','<div class="empty">流式解读失败：'+esc(err.message||err)+
-      ' <button type="button" class="nf-ai-fallback">改用经典解读</button></div>');
-    const fb=streamSlot.querySelector('.nf-ai-fallback');
+  };
+  const classicFallback=async(msg)=>{
+    slot.innerHTML='<div class="empty">'+esc(msg)+
+      ' <button type="button" class="nf-ai-fallback">改用经典解读</button></div>';
+    const fb=slot.querySelector('.nf-ai-fallback');
     if(fb) fb.onclick=async()=>{
       fb.disabled=true;
       try{
         const r=await post('/api/v2/news-flash/interpret',{mode:'one',item});
-        if(r.ok&&r.text){ streamSlot.innerHTML=(window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text))+
+        if(r.ok&&r.text){ slot.innerHTML=(window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text))+
           '<div class="nf-report-meta">经典解读 · '+esc(r.backend||'')+'</div>'; }
         else fb.textContent='经典解读也失败：'+(r.error||'无内容');
       }catch(e){ fb.textContent='经典解读失败'; }
     };
+  };
+  try{
+    // 主链路：官方 Hermes（web/browser/skills/memory + 项目 MCP 全能力）
+    let ui=setupStream('官方 Hermes 智能体正在联网与项目数据交叉取证');
+    let r=await consume('/api/v2/news-flash/interpret/hermes',ui);
+    if(r.ok){ render(ui,r.answer,r.meta); return; }
+    // 降级 1：agent-loop（本地工具闭环，无联网）
+    ui=setupStream('Hermes 不可用，改用本地智能体取证（'+esc(r.error||'未知错误')+'）');
+    r=await consume('/api/v2/news-flash/interpret/stream',ui);
+    if(r.ok){ render(ui,r.answer,r.meta); return; }
+    // 降级 2：经典 oneshot
+    await classicFallback('两种智能体均失败：'+r.error);
+  }catch(err){
+    await classicFallback('解读失败：'+(err.message||err));
   }
   finally{ btn.classList.remove('loading'); }
 }
