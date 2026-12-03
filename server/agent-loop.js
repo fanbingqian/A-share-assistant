@@ -68,7 +68,8 @@ const AGENT_SYSTEM = [
   '3. 若工具返回 ok:false 或 staleWarning，明确说明数据不可用/陈旧，不要编造替代数字。',
   '4. knowledge_graph_query / knowledge_graph_asof / knowledge_graph_history 可回答实体关系、历史值与「某时点系统相信什么」。',
   '5. 回答末尾用一行「依据：工具名(来源)」列出本轮实际用到的工具，让使用过程可追溯。',
-  '6. 工具调用最多 ' + MAX_TOOL_CALLS + ' 次；信息足够就停止调用，直接给结论。若已达上限，系统会基于已取得的数据要求你收尾，此时不要再请求新工具。'
+  '6. 工具调用最多 ' + MAX_TOOL_CALLS + ' 次；信息足够就停止调用，直接给结论。若已达上限，系统会基于已取得的数据要求你收尾，此时不要再请求新工具。',
+  '7. 有受控写工具可用：write_news_triage 写新闻分级结果、write_prediction 登记可证伪预测。只有当任务明确要求「产出结果并落盘」时才调用；写前必须满足其字段校验（尤其 key 必须来自候选集、预测必须带失效条件）。写工具是唯一允许改动的文件，绝不写评分/行情/日历/配置。'
 ].join('\n');
 
 /* ---------------------------- DeepSeek function calling ---------------------------- */
@@ -127,16 +128,20 @@ async function callModel(cfg, messages, tools, opts = {}) {
 
 /**
  * @param {object} cfg   全局配置（含 agent.apiKey）
- * @param {object} opts  { question, history, contextHint, sessionId, maxRounds, emit }
+ * @param {object} opts  { question, history, contextHint, sessionId, maxRounds, emit,
+ *                          systemExtra, taskKind, wantHistoryPersist }
  *   emit(event, payload) — SSE 事件回调；若为 null 则只收集、不推送
+ *   systemExtra — 追加到 system 的任务纪律（如新闻解读的 HARD_RULES），让同一内核承载不同任务画像
+ *   taskKind — 轨迹分类（'chat' | 'news-interpret' | 'news-triage'），便于按任务回看
  * @returns {Promise<object>} { ok, text, backend, trace, usage, elapsedMs }
  */
 async function run(cfg, opts = {}) {
   const started = Date.now();
   const emit = typeof opts.emit === 'function' ? opts.emit : () => {};
+  const taskKind = String(opts.taskKind || 'chat');
   const trace = {
-    at: nowISO(), sessionId: opts.sessionId || null, question: short(opts.question || '', 200),
-    backend: 'agent-loop/deepseek-function-calling', rounds: 0,
+    at: nowISO(), sessionId: opts.sessionId || null, taskKind, question: short(opts.question || '', 200),
+    backend: 'agent-loop/function-calling', rounds: 0,
     tools: [], usage: [], model: (cfg.agent && cfg.agent.model) || 'deepseek-chat',
     contextCompressed: false, mcpUsed: false, status: 'running'
   };
@@ -150,6 +155,12 @@ async function run(cfg, opts = {}) {
     trace.contextCompressed = comp.compressed;
     trace.contextStats = { originalChars: comp.originalChars, outputChars: comp.outputChars, placeholders: comp.placeholders };
     const messages = [{ role: 'system', content: AGENT_SYSTEM }];
+    // 任务纪律（如新闻解读 HARD_RULES）：同一内核承载不同任务画像，规则随任务注入而非写死
+    if (opts.systemExtra) {
+      const extra = String(opts.systemExtra).slice(0, 12000);
+      messages.push({ role: 'system', content: '【本轮任务纪律 · 必须遵守】\n' + extra });
+      trace.systemExtraChars = extra.length;
+    }
     if (opts.contextHint) messages.push({ role: 'system', content: '【本轮补充上下文】' + short(opts.contextHint, 1200) });
     for (const m of comp.messages) messages.push({ role: m.role === 'assistant' ? 'assistant' : (m.role === 'system' ? 'system' : 'user'), content: String(m.content || '') });
     messages.push({ role: 'user', content: String(opts.question || '').slice(0, 4000) });
@@ -307,7 +318,7 @@ function toolLabel(name, args) {
 
 function compactTrace(t) {
   return {
-    at: t.at, status: t.status, backend: t.backend, model: t.model,
+    at: t.at, status: t.status, backend: t.backend, model: t.model, taskKind: t.taskKind || 'chat',
     rounds: t.rounds, toolCount: t.toolCount, toolCalls: t.toolCalls,
     elapsedMs: t.elapsedMs, mcpUsed: t.mcpUsed, contextCompressed: t.contextCompressed,
     contextStats: t.contextStats, usage: t.usage, error: t.error || null,

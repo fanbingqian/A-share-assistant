@@ -1248,6 +1248,6 @@ async function interpretBias(cfg, hermes, flash) {
 }
 
 module.exports = { build, interpretOne, interpretDaily, interpretBias, buildBias, buildBoardRank,
-  hintSectors, boardHits, normNews, isEnglishNews, COMPANY_KW, BOARD_DEFS, BOARD_EN,
+  hintSectors, itemBlock, boardHits, normNews, isEnglishNews, COMPANY_KW, BOARD_DEFS, BOARD_EN,
   SECTOR_HINTS, SECTOR_HINTS_EN, RANK_PARAMS, buildMacro: macroOutlook.build,
   lensStatus: eventLenses.status, S_MULTILENS_OUTLINE, HARD_RULES };

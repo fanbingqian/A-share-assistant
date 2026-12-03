@@ -35,3 +35,6 @@ scripts/GlobalMarketMonitor-*.xml
 /hermes-bridge/bridge.pid
 /hermes-bridge/bridge.log
 /hermes-bridge/bridge-systemd.log
+
+# 旧记忆备份（含历史项目资料，仅本地留存，不入库）
+/backup/

@@ -2499,6 +2499,69 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, out || { ok: false, error: '智能体未返回结果' });
     } catch (e) { return sendJson(res, 400, { ok: false, error: e.message }); }
   }
+  // 独立智能体式新闻解读：会话态 agent loop（自主调工具取证 + 思考时间线 + 可写回结果）
+  // 与上面 oneshot 路由并存：前端「深度解读」入口走这条；老入口保持不动，可随时回退。
+  if (req.method === 'POST' && pathname === '/api/v2/news-flash/interpret/stream') {
+    let closed = false;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    req.on('close', () => { closed = true; });
+    const sse = (event, data) => {
+      if (closed || res.writableEnded) return;
+      try { res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'); } catch (_) {}
+    };
+    try {
+      const body = await readBody(req);
+      const it = (body && body.item) || {};
+      if (!it.title && !it.desc) { sse('error', { message: '缺少新闻原文' }); res.end(); return; }
+      let rep = {};
+      try { rep = futureEvents.report() || {}; } catch (_) {}
+      const flash = newsFlash.build({ news: latest.news, pulse: newsPulse.latest() || {},
+        futureReport: rep, realBoards: nfRealBoards(), trackRank: false,
+        lensOpts: (config && config.eventLenses) || {} });
+      const evidence = newsFlash.itemBlock(it);
+      const sectors = Array.isArray(it.sectors) && it.sectors.length ? it.sectors : newsFlash.hintSectors(it.title, it.desc, it.titleZh);
+      const rel = cal.relatedStocks(sectors);
+      const contextHint = [
+        '当前为「单条新闻深度解读」任务。你是一个独立智能体：先判断需要哪些数据，按需调用工具取证（关联标的清单、政策快讯、事件历史、板块快照等），不要凭印象编造。',
+        evidence,
+        '【本次新闻关联标的（系统真实数据，逐字引用，禁止新增）】', rel.block || '（关联标的清单不可用）',
+        '取证完成后，产出一份六段式新闻解读（一、这是什么事件 / 二、为什么重要：作用机制 / 三、对二级市场的影响判断 / 四、历史同类情形 / 五、板块与标的观察 / 六、证伪条件与风险）。',
+        '若任务要求落盘研判结果，使用 write_news_triage（须覆盖候选集且 key 来自候选）；可证伪预测用 write_prediction（必须带失效条件）。没有明确要求就不要写文件。'
+      ].join('\n');
+      const taskPrompt = '解读这条新闻：' + String(it.title || '').slice(0, 300) + '\n\n严格按任务纪律与六段骨架输出；解读正文里出现的每个数字、代码、名称都必须能在取证工具或新闻原文里找到出处。';
+      const sessionId = String(body.sessionId || '') || ('nfi-' + Date.now().toString(36));
+      const result = await agentLoop.run(config, {
+        question: taskPrompt,
+        contextHint,
+        systemExtra: newsFlash.HARD_RULES,
+        taskKind: 'news-interpret',
+        sessionId,
+        maxRounds: 4,
+        emit: (event, data) => sse(event, data)
+      });
+      // 落盘 trace 已由 agent-loop 完成；这里补一条解读记录到对话文件便于回看
+      try {
+        const rec = { ts: new Date().toISOString(), module: '新闻深度解读',
+          question: String(it.title || '').slice(0, 300), answer: String(result.text || '').slice(0, 8000),
+          backend: result.backend || 'agent-loop', ok: !!result.ok, elapsedMs: result.elapsedMs || null,
+          traceTools: (result.trace && result.trace.tools || []).map(x => x.name) };
+        fs.mkdirSync(path.dirname(CHAT_FILE), { recursive: true });
+        fs.appendFileSync(CHAT_FILE, JSON.stringify(rec) + '\n', 'utf8');
+      } catch (e) { console.warn('[news-interpret-stream-persist]', e.message); }
+      sse('meta', { sessionId, backend: result.backend, toolCalls: result.toolCalls || 0,
+        elapsedMs: result.elapsedMs, taskKind: 'news-interpret' });
+      if (!closed && !res.writableEnded) res.end();
+    } catch (e) {
+      sse('error', { message: e.message });
+      if (!closed && !res.writableEnded) res.end();
+    }
+    return;
+  }
   // 每小时消息面脉冲：状态 / 最新 / 历史 / 手动刷新
   if (req.method === 'GET' && pathname === '/api/v2/news-pulse') return sendJson(res, 200, { ok: true, data: newsPulse.latest(), history: newsPulse.history(24) });
   if (req.method === 'GET' && pathname === '/api/v2/news-pulse/status') {

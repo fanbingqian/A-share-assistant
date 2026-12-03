@@ -1417,35 +1417,71 @@ async function nfInterpretOne(btn){
   if(!slot) return;
   if(btn.classList.contains('loading')) return;
   btn.classList.add('loading');
+  const AU=window.AgentUI||{};
   slot.innerHTML='<div class="nf-ai-loading"><span class="event-ai-spin"></span>'+
-    '智能体正在解读这条新闻（事件解释 / 二级市场影响判断 / 历史同类情形）…<br>'+
-    '<span class="event-ai-hint">走 Hermes 桥接，实测约 30–60 秒，请勿关闭页面</span></div>';
+    '独立智能体正在解读（自主调工具取证 · 思考过程可见）…<br>'+
+    '<span class="event-ai-hint">会话态 agent loop · 请勿关闭页面</span></div><div class="nf-ai-stream"></div>';
+  const streamSlot=slot.querySelector('.nf-ai-stream');
+  const thinking=(AU.appendThinking&&AU.appendThinking(streamSlot,{title:'思考过程 · 自主取证'}))||null;
+  const timeline=(AU.appendToolTimeline&&AU.appendToolTimeline(streamSlot))||null;
   try{
-    const r=await post('/api/v2/news-flash/interpret',{mode:'one',item});
-    /* 程序事实恒返回：命中官方指数发布事件时先渲染机构预期 / 跨资产 / 多数方向结构化卡片，
-       再放智能体叙述；智能体不可用时该卡片依然可见（不编造、不依赖模型）。 */
-    const macroHtml=(r.macro&&r.macro.detected&&window.MacroRender)
-      ? window.MacroRender.render(r.macro) : '';
-    const haHtml=r.historicalCard?renderHistoricalCard(r.historicalCard):'';
-    /* 生成后出处校验（output rail）：程序执行，不依赖模型自述；无出处数字一律标出 */
-    const lvHtml=r.eventLevel?'<span class="nf-level lv-'+esc(r.eventLevel)+'" title="事件结构复杂度分级；阈值未校准、仅作软信号">事件 '+esc(r.eventLevel)+' 级</span>':'';
-    const provHtml=(r.provenance&&!r.provenance.pass)
-      ? '<div class="nf-prov warn"><b>生成后出处校验</b>：'+esc((r.provenance.unverified||[]).slice(0,8).join('、'))+
-        ' 等 '+r.provenance.checked+' 处数字 / 代码在证据块无出处，已标为「无出处」，不得作为结论依据。'+esc(r.provenance.note||'')+'</div>'
-      : (r.provenance?'<div class="nf-prov ok"><b>生成后出处校验</b>：正文数字 / 代码 / 日期均可逐字追溯（仍不等于事实为真）。</div>':'');
-    if(r.ok && r.text){
-      const html=window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text);
-      slot.innerHTML=macroHtml+haHtml+lvHtml+provHtml+'<div class="nf-report open">'+
-        '<div class="nf-report-head" role="button" tabindex="0" aria-expanded="true">'+
-          '<span class="nf-report-ico">▾</span><b>智能体解读（事件中心 · 含历史同类情形）'+(macroHtml?' + 官方指数发布增强':'')+'</b>'+
-          '<span class="nf-report-meta">'+esc(r.promptVersion||'news-flash-v3-event')+' · '+esc(r.backend||'')+'</span>'+
-          '<button type="button" class="nf-fold-btn">收起 ▴</button></div>'+
-        '<div class="ai-text nf-report-text md-body">'+html+'</div></div>';
-      const lab=btn.querySelector('.nf-ai-label'); if(lab) lab.textContent='重新解读这条';
-    }else{
-      slot.innerHTML=macroHtml+haHtml+'<div class="empty">解读失败：'+esc(r.error||'智能体未返回内容')+'</div>';
+    const resp=await fetch('/api/v2/news-flash/interpret/stream',{
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({item})
+    });
+    if(!resp.ok||!resp.body) throw new Error('HTTP '+resp.status);
+    const reader=resp.body.getReader(), dec=new TextDecoder();
+    let buf='', answer='', meta=null, errMsg=null;
+    const handle=(ev,data)=>{
+      if(ev==='thinking'&&thinking) thinking.add(data.text,data.phase);
+      else if(ev==='reasoning'&&thinking) thinking.reasoning(data.text);
+      else if(ev==='tool.started'&&timeline) timeline.start(data);
+      else if(ev==='tool.completed'&&timeline) timeline.done(data);
+      else if(ev==='delta') answer=data.text||answer;
+      else if(ev==='meta') meta=data;
+      else if(ev==='error') errMsg=data.message;
+    };
+    for(;;){
+      const {value,done}=await reader.read();
+      if(done) break;
+      buf+=dec.decode(value,{stream:true});
+      let i;
+      while((i=buf.indexOf('\n\n'))>=0){
+        const chunk=buf.slice(0,i); buf=buf.slice(i+2);
+        let ev='message',payload='';
+        for(const line of chunk.split('\n')){
+          if(line.startsWith('event: ')) ev=line.slice(7).trim();
+          else if(line.startsWith('data: ')) payload+=line.slice(6);
+        }
+        if(payload){ try{ handle(ev,JSON.parse(payload)); }catch(_){} }
+      }
     }
-  }catch(err){ slot.innerHTML='<div class="empty">解读失败：'+esc(err.message||err)+'</div>'; }
+    if(thinking) thinking.finish();
+    if(timeline) timeline.finish();
+    if(errMsg&&!answer){ slot.innerHTML='<div class="empty">解读失败：'+esc(errMsg)+'</div>'; return; }
+    if(!answer) throw new Error('智能体未返回内容');
+    const html=window.MarkdownLite?window.MarkdownLite.render(answer):esc(answer);
+    const report='<div class="nf-report open">'+
+      '<div class="nf-report-head" role="button" tabindex="0" aria-expanded="true">'+
+        '<span class="nf-report-ico">▾</span><b>独立智能体解读（工具取证 · 含历史同类情形）</b>'+
+        '<span class="nf-report-meta">agent-loop · '+(meta&&meta.toolCalls||0)+' 次工具 · '+((meta&&meta.elapsedMs)||0)+'ms</span>'+
+        '<button type="button" class="nf-fold-btn">收起 ▴</button></div>'+
+      '<div class="ai-text nf-report-text md-body">'+html+'</div></div>';
+    streamSlot.insertAdjacentHTML('beforeend',report);
+    const lab=btn.querySelector('.nf-ai-label'); if(lab) lab.textContent='重新解读这条';
+  }catch(err){
+    streamSlot.insertAdjacentHTML('beforeend','<div class="empty">流式解读失败：'+esc(err.message||err)+
+      ' <button type="button" class="nf-ai-fallback">改用经典解读</button></div>');
+    const fb=streamSlot.querySelector('.nf-ai-fallback');
+    if(fb) fb.onclick=async()=>{
+      fb.disabled=true;
+      try{
+        const r=await post('/api/v2/news-flash/interpret',{mode:'one',item});
+        if(r.ok&&r.text){ streamSlot.innerHTML=(window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text))+
+          '<div class="nf-report-meta">经典解读 · '+esc(r.backend||'')+'</div>'; }
+        else fb.textContent='经典解读也失败：'+(r.error||'无内容');
+      }catch(e){ fb.textContent='经典解读失败'; }
+    };
+  }
   finally{ btn.classList.remove('loading'); }
 }
 /* 今日整体解读 */

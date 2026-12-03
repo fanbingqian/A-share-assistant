@@ -16,7 +16,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const BASE = path.resolve(__dirname, '..', 'data', 'agent-perception');
-const MODULES = ['manifest', 'market', 'sectors', 'picks', 'calendar', 'event-study', 'knowledge', 'predictions'];
+const MODULES = ['manifest', 'market', 'sectors', 'picks', 'calendar', 'event-study', 'knowledge', 'predictions',
+  'news-candidates', 'news-triage'];
+// 大体量快照：market_bundle 里只给紧凑摘要，绝不整份塞进 prompt（picks.json 可达 1.5MB / 43 万 token）
+const HEAVY = new Set(['picks', 'event-study', 'calendar', 'news-candidates']);
 
 function read(name) {
   if (!MODULES.includes(name)) throw new Error('未知模块：' + name);
@@ -69,7 +72,18 @@ function callTool(name, args) {
       for (const m of files) {
         try {
           const j = JSON.parse(read(m));
-          let s = JSON.stringify(j.data);
+          let d = j.data;
+          // 大文件先做结构级压缩（只保留统计/计数/前几条），再按配额截断。
+          if (HEAVY.has(m) && d && typeof d === 'object') {
+            const slim = {};
+            for (const [k, v] of Object.entries(d)) {
+              if (Array.isArray(v)) slim[k] = { count: v.length, sample: v.slice(0, 3) };
+              else if (v && typeof v === 'object') slim[k] = v;
+              else slim[k] = v;
+            }
+            d = slim;
+          }
+          let s = JSON.stringify(d);
           if (s.length > each) s = s.slice(0, each) + '…(截断)';
           parts.push('【' + m + '｜' + (j.generatedAt || '') + '】\n' + s);
         } catch (e) { parts.push('【' + m + '】不可用：' + e.message); }

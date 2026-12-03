@@ -20,6 +20,8 @@ const eventStudy = require('./event-study');
 
 const OUT = path.join(__dirname, '..', 'data', 'agent-perception');
 const FILES = ['market', 'sectors', 'picks', 'calendar', 'event-study', 'knowledge', 'predictions'];
+// 由其他模块生成、但同样属于 agent-perception 契约的快照（本模块不生成内容，只在 manifest 里登记 + 记时点）
+const LINKED_FILES = ['news-candidates', 'news-triage'];
 
 function ensureDir() { if (!fs.existsSync(OUT)) fs.mkdirSync(OUT, { recursive: true }); }
 function write(name, obj) {
@@ -63,9 +65,21 @@ function refresh() {
   const manifest = {
     ok: true, generatedAt: at, generatedAtText: bjNow(),
     files: Object.fromEntries(FILES.map(n => [n, 'data/agent-perception/' + n + '.json'])),
+    // 每个文件的真实生成时点：治愈「manifest 是当前时间、但 picks 停在昨天」的时效错配。
+    // 智能体据此判断数据新旧，而不是被 manifest.generatedAt 误导。
+    fileTimes: Object.fromEntries(FILES.map(n => [n, (payload[n] && payload[n].generatedAt) || null])),
     wslPath: '/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception',
     note: 'Hermes 技能 market-modules 按需读取；快照为程序计算结果，不是买卖建议。'
   };
+  // 登记联动文件（news-candidates / news-triage 由各自模块写，这里只补清单与时点）
+  for (const n of LINKED_FILES) {
+    const f = path.join(OUT, n + '.json');
+    if (fs.existsSync(f)) {
+      manifest.files[n] = 'data/agent-perception/' + n + '.json';
+      const j = read(n);
+      manifest.fileTimes[n] = (j && (j.generatedAt || j.generatedAtText)) || null;
+    }
+  }
   write('manifest', manifest);
   return { ok: true, generatedAt: manifest.generatedAt, files: FILES.length, wslPath: manifest.wslPath };
 }

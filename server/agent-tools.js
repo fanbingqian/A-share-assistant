@@ -367,8 +367,132 @@ const LOCAL = {
       return result(compact(rules[0]), 'event-study.json', d.generatedAt || null,
         { note: '低样本(<8)仅供参考，不可外推。' });
     }
+  },
+
+  /* ---- 受控写工具：仅允许写研判结果，白名单 + schema 校验 + 原子写 ---- */
+  // 说明：这是智能体「完成一件事」闭环的关键——它能把研判结果自己落盘，而不用 Node 代写。
+  // 纪律：只写 agent-perception 下两个结果文件；绝不碰评分/选股/行情/日历/配置；写前强校验。
+  write_news_triage: {
+    description: '把新闻价值分级结果写回 news-triage.json（唯一允许写的结果文件）。完成新闻精排后调用。items 的 key 必须来自 news-candidates 候选集，不得自造。',
+    schema: {
+      type: 'object',
+      properties: {
+        items: {
+          type: 'array', description: '分级结果，覆盖全部候选',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', description: '原样复制候选的 key' },
+              tier: { type: 'string', enum: ['high', 'medium', 'low', 'noise'] },
+              reason: { type: 'string', description: '一句话判断依据，须能在原文找到依据' },
+              sectors: { type: 'array', items: { type: 'string' } },
+              citedTitle: { type: 'string', description: '原样复制候选 title' }
+            },
+            required: ['key', 'tier', 'reason']
+          }
+        },
+        candidateSetAt: { type: 'string', description: '原样复制 news-candidates.generatedAt' }
+      },
+      required: ['items']
+    },
+    run: (args) => writeResult('agent-perception/news-triage.json', (old) => {
+      const allowed = new Set(['high', 'medium', 'low', 'noise']);
+      if (!Array.isArray(args.items) || !args.items.length) return fail('items 必须是非空数组');
+      if (args.items.length > 200) return fail('items 超过 200 条上限');
+      const items = args.items.map(x => {
+        if (!x || !x.key || !allowed.has(x.tier)) return null;
+        return {
+          key: String(x.key).slice(0, 80),
+          tier: x.tier,
+          reason: String(x.reason || '').slice(0, 240),
+          sectors: Array.isArray(x.sectors) ? x.sectors.slice(0, 8).map(String) : [],
+          citedTitle: String(x.citedTitle || '').slice(0, 180)
+        };
+      }).filter(Boolean);
+      if (!items.length) return fail('没有合法的 items（tier 必须是 high/medium/low/noise，且需带 key）');
+      // key 白名单校验：必须来自当前候选集，防止智能体编造新闻
+      const cand = jread('agent-perception/news-candidates.json', null);
+      const validKeys = new Set(((cand && cand.candidates) || []).map(c => String(c.key)));
+      if (validKeys.size) {
+        const bad = items.filter(x => !validKeys.has(x.key));
+        if (bad.length) return fail(bad.length + ' 个 key 不在当前候选集中（禁止自造新闻）：' + bad.slice(0, 3).map(x => x.key).join(', '));
+      }
+      return {
+        generatedAt: bjNow(), model: 'Hermes (agent-loop/write-news-triage)',
+        candidateSetAt: String(args.candidateSetAt || (cand && cand.generatedAt) || ''),
+        items
+      };
+    })
+  },
+
+  write_prediction: {
+    description: '把一条可证伪的方向预测登记到预测账本 predictions.jsonl（只追加）。停止条件下不要调用。每条须带概率、窗口、阈值、触发与失效条件。',
+    schema: {
+      type: 'object',
+      properties: {
+        claim: { type: 'string', description: '预测命题，如「板块X未来5个交易日相对基准跑赢2%以上」' },
+        prob: { type: 'number', description: '概率 0~1' },
+        window: { type: 'string', description: '预测窗口，如 2026-12-04~2026-12-10' },
+        threshold: { type: 'number', description: '判定阈值' },
+        trigger: { type: 'string', description: '触发条件' },
+        falsifier: { type: 'string', description: '失效条件（出现什么信号即判错）' },
+        baseRate: { type: 'number', description: '该类事件基准率 0~1，无参考类填 0.5 并说明' },
+        source: { type: 'string', description: '依据来源与时点' }
+      },
+      required: ['claim', 'prob', 'window', 'falsifier']
+    },
+    run: (args) => {
+      const prob = Number(args.prob);
+      if (!Number.isFinite(prob) || prob < 0 || prob > 1) return fail('prob 必须是 0~1 的数字');
+      if (!args.claim || String(args.claim).length < 8) return fail('claim 过短，需写清可证伪的命题');
+      if (!args.window) return fail('缺少 window');
+      if (!args.falsifier || String(args.falsifier).length < 6) return fail('缺少失效条件 falsifier（不可证伪的预测不得登记）');
+      const f = path.join(DATA, 'predictions.jsonl');
+      const rec = {
+        fid: 'A' + Date.now().toString(36).toUpperCase(),
+        createdAt: bjNow(),
+        source: 'hermes-agent-loop',
+        claim: String(args.claim).slice(0, 300),
+        prob: Math.round(prob * 100) / 100,
+        window: String(args.window).slice(0, 80),
+        threshold: Number.isFinite(Number(args.threshold)) ? Number(args.threshold) : null,
+        trigger: String(args.trigger || '').slice(0, 300),
+        falsifier: String(args.falsifier).slice(0, 300),
+        baseRate: Number.isFinite(Number(args.baseRate)) ? Number(args.baseRate) : null,
+        evidence: String(args.source || '').slice(0, 300),
+        verdict: 'pending'
+      };
+      try {
+        fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.appendFileSync(f, JSON.stringify(rec) + '\n', 'utf8');
+        return result({ ok: true, fid: rec.fid, appended: true }, 'data/predictions.jsonl', rec.createdAt,
+          { note: '预测已锁定登记，字段不可事后修改；到期后由 predictions.review() 打分。' });
+      } catch (e) { return fail('写入失败：' + e.message); }
+    }
   }
 };
+
+function bjNow() { return new Date(Date.now() + 8 * 3600e3).toISOString().replace('T', ' ').slice(0, 19) + ' CST'; }
+
+/** 受控写：白名单相对路径 + 原子替换；builder 返回 {ok:true,...} 或 fail() */
+function writeResult(rel, builder) {
+  const ALLOWED = new Set([
+    'agent-perception/news-triage.json',
+    'agent-perception/news-candidates.json'
+  ]);
+  if (!ALLOWED.has(rel)) return fail('写路径不在白名单：' + rel);
+  try {
+    const built = builder();
+    if (!built || built.ok === false) return built;
+    const abs = path.join(DATA, rel);
+    const tmp = abs + '.tmp-' + process.pid;
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(built, null, 2), 'utf8');
+    fs.renameSync(tmp, abs);
+    return result({ ok: true, path: rel }, 'data/' + rel, built.generatedAt || bjNow(),
+      { note: '受控写入：原子替换，仅研判结果文件，未触碰评分/行情/日历/配置。' });
+  } catch (e) { return fail('写入失败：' + e.message); }
+}
 
 /* ---------------------------- MCP 工具（包装） ---------------------------- */
 
