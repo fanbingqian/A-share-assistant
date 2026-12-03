@@ -42,6 +42,7 @@ WSL 内路径（Hermes 所在环境）：
 | `event-study.json` | 近 2 年事件 × ETF 代理的 T+1/T+3/T+5 超额与胜率 |
 | `knowledge.json` | 笔记/消息/图谱节点统计 |
 | `predictions.json` | 方向预测账本汇总 |
+| `news-candidates.json` | 当前新闻候选池（原始抓取、未筛选；含 `newsFetchedAt`） |
 
 ## 使用方式
 
@@ -67,6 +68,7 @@ WSL 内路径（Hermes 所在环境）：
 - “三类选股现在是什么结构” → `picks.json`
 - “我知识库里有什么” → `knowledge.json`；需要具体节点再通过系统接口查询
 - “预测准不准” → `predictions.json`，并说明命中率样本数
+- “当前有哪些新闻 / 某条新闻的原始出处” → `news-candidates.json`（原始候选，`recall` 是召回统计；未筛选，事实以原文为准）
 
 ## 维护
 
