@@ -101,7 +101,7 @@ const latest = {
   startedAt: Date.now()
 };
 
-let quoteBusy = false, newsBusy = false, quotesSeen = false;
+let quoteBusy = false, newsBusyAt = 0, quotesSeen = false;
 let lastPolicyAlertIds = new Set(); // 政策快讯提醒去重：同一条只主动弹一次
 let analysisBusy = false, stocksBusy = false, lastAnalysisAt = 0;
 let stylePromise = null;  // 风格计算较重（含全市场分页），并发调用复用同一 Promise
@@ -283,11 +283,29 @@ async function doQuoteTick() {
   }
 }
 
+function withTimeout(promise, ms, label) {
+  let t;
+  const timer = new Promise((_, reject) => {
+    t = setTimeout(() => reject(new Error(label + ' timeout ' + ms + 'ms')), ms);
+  });
+  return Promise.race([promise, timer]).finally(() => clearTimeout(t));
+}
+
+// 单轮新闻采集硬超时：某个源 hang 住也必须在时限内结束并复位 busy 锁，
+// 否则 newsBusy 永久 true，后续每分钟定时调用全部秒退导致新闻停更。
+const NEWS_TICK_TIMEOUT_MS = 90000;
+
 async function doNewsTick() {
-  if (newsBusy) return;
-  newsBusy = true;
+  if (newsBusyAt) {
+    if (Date.now() - newsBusyAt < NEWS_TICK_TIMEOUT_MS) return; // 上一轮仍在执行，跳过
+    console.warn('[news] 上一轮采集疑似卡死，强制复位 busy 锁');
+  }
+  newsBusyAt = Date.now();
   try {
-    const r = await sources.fetchNews({ founder: config.founder });
+    const r = await withTimeout(
+      sources.fetchNews({ founder: config.founder }),
+      NEWS_TICK_TIMEOUT_MS, '[news] fetchNews'
+    );
     if (r.items.length) {
       // 轮询会重建 items，必须沿用上一轮的译文与分析字段，
       // 否则解读节流期间新闻列表会「退回英文」，出现中文时有时无的问题。
@@ -344,8 +362,13 @@ async function doNewsTick() {
     runAnalysis(false).catch(e => console.warn('[analysis]', e.message));
   } catch (e) {
     console.error('[news] 采集异常:', e.message);
+    pushAlerts([makeAlert({
+      level: 'warning', category: 'system', rule: 'news-tick-error',
+      title: '新闻采集异常', message: '本轮新闻采集失败：' + e.message,
+      source: '新闻采集', silent: true
+    })]);
   } finally {
-    newsBusy = false;
+    newsBusyAt = 0;
   }
 }
 
@@ -1668,6 +1691,9 @@ const server = http.createServer(async (req, res) => {
       quotes: latest.quotes.length, news: latest.news.items.length,
       health: latest.health, sseClients: sseClients.size,
       quoteFetchedAt: latest.quoteFetchedAt,
+      newsFetchedAt: latest.newsFetchedAt || 0,
+      newsAgeMin: latest.newsFetchedAt ? Math.round((Date.now() - latest.newsFetchedAt) / 60000) : null,
+      newsStale: !latest.newsFetchedAt || (Date.now() - latest.newsFetchedAt) > 10 * 60000,
       analysis: latest.analysis ? { news: latest.analysis.counts.total, translated: latest.analysis.counts.translated, risk: latest.analysis.riskTemperature } : null,
       stocks: latest.stocks ? {
         items: (latest.stocks.items || []).length, date: latest.stocks.tradingDate,

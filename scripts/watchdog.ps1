@@ -38,6 +38,12 @@ $WslDistro       = 'Ubuntu'
 $WslKeepAliveLog = Join-Path $LogDir 'wsl-keepalive.txt'
 $WslKeepAliveSec = 60   # throttle: skip re-check within 60s (cold boot takes ~4s)
 
+# News freshness watch: /api/health exposes newsStale=true when news has not updated
+# for >10 min. The server.js busy-lock now self-heals on a 90s timeout, so this is a
+# last-resort detector for other causes (network outage, source-wide failure).
+# Only logs a warning; it does NOT restart the service (restarting would drop live
+# quote/event state and does not fix a network-level outage).
+
 if (-not (Test-Path $Node)) {
   $cmd = Get-Command node -ErrorAction SilentlyContinue
   if ($cmd) { $Node = $cmd.Source } else { $Node = $null }
@@ -93,6 +99,16 @@ function Test-BridgeHealth {
     $r = Invoke-WebRequest -Uri $BridgeHealth -Method Get -TimeoutSec $TimeoutSec -UseBasicParsing
     return ($r.StatusCode -eq 200)
   } catch { return $false }
+}
+
+function Test-NewsFresh {
+  try {
+    $r = Invoke-WebRequest -Uri $Health -Method Get -TimeoutSec $TimeoutSec -UseBasicParsing
+    if ($r.StatusCode -ne 200) { return $true }
+    $j = $r.Content | ConvertFrom-Json
+    if ($null -ne $j.newsStale) { return (-not $j.newsStale) }
+    return $true   # field missing (old server code) -> cannot judge, assume fresh
+  } catch { return $true }
 }
 
 # Hold one long-lived `wsl.exe ... sleep 86400` client so Ubuntu stays Running
@@ -160,6 +176,10 @@ if ($Once) {
     Write-Log 'ONCE check: hermes bridge down -> starting bridge'
     Start-HermesBridge | Out-Null
   }
+  # news freshness watch (logs only, no restart)
+  if (-not (Test-NewsFresh)) {
+    Write-Log 'ONCE check: news STALE (feed stopped updating >10min)'
+  }
   # keep WSL warm: remove the cold-boot variable so Hermes latency stays ~30-50s
   Warm-WSL
   exit 0
@@ -179,6 +199,10 @@ while ($true) {
   if (-not (Test-BridgeHealth)) {
     Write-Log 'hermes bridge DOWN -> start attempt'
     Start-HermesBridge | Out-Null
+  }
+  # news freshness watch (logs only, no restart)
+  if (-not (Test-NewsFresh)) {
+    Write-Log 'news STALE (feed stopped updating >10min)'
   }
   # keep WSL warm (every 5 min), remove cold-boot variable
   Warm-WSL
