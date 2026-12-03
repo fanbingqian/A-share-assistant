@@ -17,7 +17,7 @@ const path = require('node:path');
 
 const BASE = path.resolve(__dirname, '..', 'data', 'agent-perception');
 const MODULES = ['manifest', 'market', 'sectors', 'picks', 'calendar', 'event-study', 'knowledge', 'predictions',
-  'news-candidates', 'news-triage'];
+  'news-candidates'];
 // 大体量快照：market_bundle 里只给紧凑摘要，绝不整份塞进 prompt（picks.json 可达 1.5MB / 43 万 token）
 const HEAVY = new Set(['picks', 'event-study', 'calendar', 'news-candidates']);
 

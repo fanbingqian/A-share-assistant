@@ -1457,6 +1457,7 @@ async function nfInterpretOne(btn){
     }
     if(thinking) thinking.finish();
     if(timeline) timeline.finish();
+    const loadEl=slot.querySelector('.nf-ai-loading'); if(loadEl) loadEl.remove();
     if(errMsg&&!answer){ slot.innerHTML='<div class="empty">解读失败：'+esc(errMsg)+'</div>'; return; }
     if(!answer) throw new Error('智能体未返回内容');
     const html=window.MarkdownLite?window.MarkdownLite.render(answer):esc(answer);

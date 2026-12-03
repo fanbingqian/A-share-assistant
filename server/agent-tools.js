@@ -362,8 +362,12 @@ const LOCAL = {
     run: ({ ruleId }) => {
       const d = jread('calendar/event-study.json', null) || jread('agent-perception/event-study.json', null);
       if (!d) return fail('事件研究数据暂无');
-      const rules = ((d.data || d).rules || []).filter(r => r.ruleId === ruleId);
-      if (!rules.length) return fail('未找到该规则：' + ruleId);
+      const all = ((d.data || d).rules || []);
+      const rules = all.filter(r => r.ruleId === ruleId);
+      if (!rules.length) {
+        const ids = [...new Set(all.map(r => r.ruleId).filter(Boolean))].slice(0, 24);
+        return fail('未找到该规则：' + ruleId + (ids.length ? '；可用规则ID：' + ids.join(', ') : '；当前无可用规则'));
+      }
       return result(compact(rules[0]), 'event-study.json', d.generatedAt || null,
         { note: '低样本(<8)仅供参考，不可外推。' });
     }
