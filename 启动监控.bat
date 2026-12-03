@@ -16,7 +16,7 @@ set "NODE_EXE="
 where node >nul 2>nul
 if %errorlevel%==0 set "NODE_EXE=node"
 if not defined NODE_EXE (
-  if exist "C:\Users\58451\.workbuddy\binaries\node\versions\22.22.2-6\node.exe" set "NODE_EXE=C:\Users\58451\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
+  if exist "%USERPROFILE%\.workbuddy\binaries\node\versions\22.22.2-6\node.exe" set "NODE_EXE=%USERPROFILE%\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
 )
 if not defined NODE_EXE (
   echo 未找到 Node.js，请先安装 Node.js 18 或更高版本。

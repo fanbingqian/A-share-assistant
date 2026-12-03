@@ -16,8 +16,8 @@ hermes_bridge.py — 把官方 Hermes Agent 暴露为 OpenAI 兼容的 HTTP 端�
 import argparse, json, subprocess, sys, os, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-# 默认用已验证的绝对路径，避免 systemd/nohup 环境 PATH 缺少 ~/.local/bin
-_DEFAULT_HERMES = "/home/freddy19871122/.hermes/hermes-agent/.hermes/bin/hermes"
+# 默认按当前 WSL 用户解析绝对路径，避免 systemd/nohup 环境 PATH 缺少 ~/.local/bin
+_DEFAULT_HERMES = os.path.expanduser("~/.hermes/hermes-agent/.hermes/bin/hermes")
 if not os.path.isfile(_DEFAULT_HERMES):
     _DEFAULT_HERMES = os.path.expanduser("~/.local/bin/hermes")
 if not os.path.isfile(_DEFAULT_HERMES):

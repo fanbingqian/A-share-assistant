@@ -5,7 +5,7 @@
 '       自动拉起 8765 桥接，让官方 Hermes 通道开机即用。
 ' 原理：不直接调 python，只唤醒发行版，避免重复启动进程。
 ' 安装：把本文件复制到「启动」文件夹：
-'   C:\Users\58451\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup
+'   %USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup
 ' 卸载：从启动文件夹删除本文件即可（不影响桥接本身）。
 ' ============================================================
 Option Explicit

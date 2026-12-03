@@ -18,7 +18,7 @@ PORT="${PORT:-8765}"
 BRIDGE_DIR="/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/hermes-bridge"
 WIN_CONFIG="/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/config.json"
 HERMES_DIR="$HOME/.hermes"
-HERMES_BIN="/home/freddy19871122/.hermes/hermes-agent/.hermes/bin/hermes"
+HERMES_BIN="$HERMES_DIR/hermes-agent/.hermes/bin/hermes"
 
 line() { echo "────────────────────────────────────────"; }
 echo "=== Hermes Agent 安装/修复向导（WSL2 Ubuntu）==="
@@ -39,7 +39,7 @@ PY
 )"
 fi
 [ -n "$DEEPSEEK_KEY" ] || { echo "✗ 未能从 config.json 读到 key，退出"; exit 1; }
-echo "  ✓ key 已读取（${#DEEPSEEK_KEY} 字符，尾部 ...${DEEPSEEK_KEY: -6}）"
+echo "  ✓ key 已读取（${#DEEPSEEK_KEY} 字符，尾号已隐藏）"
 
 # ---- 1. 安装 / 复用 Hermes ----
 line
@@ -76,7 +76,7 @@ for k, v in [('API_SERVER_ENABLED','true'),('API_SERVER_HOST','127.0.0.1'),('API
     else:
         t += '%s=%s\n' % (k, v)
 open(p,'w',encoding='utf-8').write(t); os.chmod(p,0o600)
-print('  ✓ .env 已同步 key(尾%s) + api_server' % key[-6:])
+print('  ✓ .env 已同步 key（尾号已隐藏）+ api_server')
 
 # config.yaml：provider key + 标准模型名 deepseek-chat
 p = os.path.join(home, 'config.yaml')

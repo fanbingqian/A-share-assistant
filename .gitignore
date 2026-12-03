@@ -28,3 +28,10 @@ scripts/GlobalMarketMonitor-*.xml
 # 本地凭据
 .env
 .env.*
+
+# Hermes 桥接诊断残留（含本机路径、账号、key 尾号）
+# 仅从版本控制移除；本地文件保留用于排障
+/hermes-bridge/wsl-*.txt
+/hermes-bridge/bridge.pid
+/hermes-bridge/bridge.log
+/hermes-bridge/bridge-systemd.log

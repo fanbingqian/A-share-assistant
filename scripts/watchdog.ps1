@@ -13,7 +13,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'   # suppress Invoke-WebRequest progress bar
 
 $Root    = 'D:\WorkBuddy\projects\GlobalMarketMonitor'
-$Node    = 'C:\Users\58451\.workbuddy\binaries\node\versions\22.22.2-6\node.exe'
+$Node    = Join-Path $env:USERPROFILE '.workbuddy\binaries\node\versions\22.22.2-6\node.exe'
 $Entry   = Join-Path $Root 'server\server.js'
 $LogDir  = Join-Path $Root 'data'
 $Log     = Join-Path $LogDir 'watchdog.log'

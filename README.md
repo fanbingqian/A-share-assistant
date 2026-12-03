@@ -99,7 +99,7 @@
 | `GlobalMarketMonitor-HealthCheck` | 每 1 分钟 | 跑 `watchdog.ps1 -Once` 单次探活并按需拉起，作为看门狗自身意外退出时的兜底 |
 
 - 脚本全部在 `D:\WorkBuddy\projects\GlobalMarketMonitor\scripts\`（`watchdog.ps1`、`start-watchdog.vbs`、`run-watchdog-once-hidden.vbs`），无第三方依赖、纯 ASCII 避免 PowerShell 5.1 编码问题。
-- 两条任务的定义快照在 `scripts\GlobalMarketMonitor-*.xml`（含本机 SID 与绝对路径，已由 `.gitignore` 排除，不入库）。重装 / 迁移时用 `Register-ScheduledTask -TaskName <名称> -Xml (Get-Content <xml> -Raw) -Force` 导入。**坑**：`GlobalMarketMonitor-Watchdog.xml` 的 `LogonTrigger` 必须显式写 `<UserId>LAPTOP-LR6QMSGC\58451</UserId>`；省略时语义变成「任何用户登录」，非管理员会话会报 `0x80070005 拒绝访问`。常驻任务还需 `PT0S`（无执行时限）与 `IgnoreNew`（防重复实例）。
+- 两条任务的定义快照在 `scripts\GlobalMarketMonitor-*.xml`（含本机 SID 与绝对路径，已由 `.gitignore` 排除，不入库）。重装 / 迁移时用 `Register-ScheduledTask -TaskName <名称> -Xml (Get-Content <xml> -Raw) -Force` 导入。**坑**：`GlobalMarketMonitor-Watchdog.xml` 的 `LogonTrigger` 必须显式写 `<UserId>HOSTNAME\USERNAME</UserId>（替换为实际主机名与用户名）`；省略时语义变成「任何用户登录」，非管理员会话会报 `0x80070005 拒绝访问`。常驻任务还需 `PT0S`（无执行时限）与 `IgnoreNew`（防重复实例）。
 - 日志：`data\watchdog.log`（探活与重启记录，自动保留最近 2000 行）、`data\service-stdout.log` / `data\service-stderr.log`（服务输出，每次重启覆盖）。
 - 启动用的是隐藏 `cmd.exe` 而非 `Start-Process`：本机同时存在 `https_proxy` 与 `HTTPS_PROXY` 大小写变体，`Start-Process` 构造 .NET 环境变量字典会抛「已添加项」错误，故绕开。
 - 服务启动后自举 15+ 模块并常驻定时器：行情 15 秒、量能风格 5 分钟、板块强度 10 分钟、技术标注 30 分钟；`scheduler` 每 60 秒检查，交易日按点跑 9 个任务（含 **15:40 选股 / 15:45 双池**），状态写 `scheduler-state.json` 防重启重复。
@@ -239,7 +239,7 @@ npm run shortcuts                         # 可选：创建桌面与开始菜单
 ### 隐私与脱敏说明
 
 - 仓库**不含** `data/` 运行数据（API Key、持仓、自选、日历、日志、行情与新闻缓存均被 `.gitignore` 排除）；唯一例外是 `data/macro-expectations.json`——它是程序内置的机构预测静态快照，属公开信息，缺失会导致宏观增强解读不可用。
-- `config.example.json` 为脱敏模板，`agent.apiKey` 为空；`hermes-bridge/` 下的调试文本已把明文密钥替换为 `sk-REDACTED`。
+- `config.example.json` 为脱敏模板，`agent.apiKey` 为空；`hermes-bridge/` 下的诊断文本不纳入版本控制（含本机路径与凭据片段，见 `.gitignore`）。
 - **Release 发行包同样经过脱敏**：清空 API Key、个人持仓 / 日历 / 日志与缓存，仅保留可启动的最小 `data` 结构（`server/config.js` 的 `loadConfig()` 在配置缺失时会回落到 `DEFAULT_CONFIG`）。
 - 请勿把自己的 `data/config.json` 提交进仓库或打进发行包。
 
@@ -1482,7 +1482,7 @@ D:\WorkBuddy\projects\GlobalMarketMonitor\
 | 界面 | 仅一个 `web/index.html`：**17 个主面板**（全球新闻 / 新闻解读 / 自动选股 / 持仓 / 经验库 / 周期 / 资金 / 避险 / 预期研究…）+ 告警设置抽屉；`renderAll()` 22 项渲染 |
 | 交互增量 | 主程序内的原生工作区 `web/interaction.js` + `web/interaction.css`，顶栏「交互工作区」或「交互方案」抽屉进入 |
 | 数据 | 同一份 `data/`；工作区**只读 GET** 现有 API，不写配置、不改评分、不调用审核接口 |
-| 启动 | 同一个服务、同一个界面。桌面 `C:\Users\58451\Desktop\全球市场监测-启动.bat` 为日常入口（GBK 编码、无 BOM、硬编码项目绝对路径、优先用完整 Node 路径、8777 已监听时只打开界面不重复启动）；项目内 `启动监控.bat` 为等价备选 |
+| 启动 | 同一个服务、同一个界面。桌面 `%USERPROFILE%\Desktop\全球市场监测-启动.bat` 为日常入口（GBK 编码、无 BOM、硬编码项目绝对路径、优先用完整 Node 路径、8777 已监听时只打开界面不重复启动）；项目内 `启动监控.bat` 为等价备选 |
 
 工作区 6 个视图：**对话分诊**（L0 确定性、未接 LLM）／**因子池**／**经验池**／**今日复盘**／**审核台**／**智能体设置**。
 「对话分诊」的分类由本地关键词规则完成，不调用模型；所有智能体产出标注「AI 提案 · 未生效」；取不到数据一律显示「暂无 / 数据源不可达」，不编造数值。

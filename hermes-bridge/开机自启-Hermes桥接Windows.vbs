@@ -24,7 +24,7 @@ ws.Run cmd, 0, False
 
 ' 2) Start the Windows-side Hermes bridge. If 8765 is already taken by another
 '    instance (or by WSL localhost forwarding), Node exits on EADDRINUSE - safe.
-nodeExe = "C:\Users\58451\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
+nodeExe = ws.ExpandEnvironmentStrings("%USERPROFILE%") & "\.workbuddy\binaries\node\versions\22.22.2-6\node.exe"
 If Not fso.FileExists(nodeExe) Then nodeExe = "C:\Program Files\nodejs\node.exe"
 script = "D:\WorkBuddy\projects\GlobalMarketMonitor\hermes-bridge\hermes-bridge-win.js"
 cmd = """" & nodeExe & """ """ & script & """"

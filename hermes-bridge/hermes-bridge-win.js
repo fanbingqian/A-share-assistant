@@ -18,13 +18,29 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const PORT = Number(process.env.HERMES_WIN_BRIDGE_PORT || 8765);
 const HOST = '127.0.0.1';
 const DISTRO = process.env.HERMES_WSL_DISTRO || 'Ubuntu';
-const HERMES_BIN = process.env.HERMES_BIN ||
-  '/home/freddy19871122/.hermes/hermes-agent/.hermes/bin/hermes';
+const HERMES_BIN_OVERRIDE = String(process.env.HERMES_BIN || '').trim();
+let resolvedHermesBin = HERMES_BIN_OVERRIDE;
+// Resolve the WSL home lazily so the bridge can start even while WSL is cold.
+// Never hard-code a personal /home/<user> path in this public repository.
+function getHermesBin() {
+  if (resolvedHermesBin) return resolvedHermesBin;
+  try {
+    const r = spawnSync('wsl.exe', ['-d', DISTRO, '--exec', 'sh', '-c', 'printf %s "$HOME"'], {
+      encoding: 'utf8', windowsHide: true, timeout: 15000
+    });
+    const home = String(r.stdout || '').trim();
+    if (r.status === 0 && home.startsWith('/')) {
+      resolvedHermesBin = home + '/.hermes/hermes-agent/.hermes/bin/hermes';
+      return resolvedHermesBin;
+    }
+  } catch (_) {}
+  throw new Error('Cannot resolve WSL home. Set HERMES_BIN to the WSL path of the hermes binary.');
+}
 const TIMEOUT_MS = Number(process.env.HERMES_TIMEOUT_MS || 120000);
 // P3：预加载模块感知技能；可用 HERMES_SKILLS= 覆盖（留空则禁用）
 const SKILLS = process.env.HERMES_SKILLS === undefined ? 'market-modules' : String(process.env.HERMES_SKILLS).trim();
@@ -71,11 +87,14 @@ function cleanOutput(buf) {
 
 function callHermes(prompt) {
   return new Promise((resolve) => {
+    let hermesBin;
+    try { hermesBin = getHermesBin(); }
+    catch (e) { return resolve({ ok: false, error: e.message }); }
     const file = path.join(TMP_DIR, 'prompt-' + process.pid + '-' + Date.now() + '-' +
       Math.random().toString(36).slice(2, 8) + '.txt');
     fs.writeFileSync(file, prompt, { encoding: 'utf8' }); // 无 BOM
     const args = [
-      '-d', DISTRO, '--exec', HERMES_BIN,
+      '-d', DISTRO, '--exec', hermesBin,
       'chat', '--query-file', toWslPath(file),
       '--oneshot', '-Q', '--no-restore-cwd'
     ];
@@ -141,7 +160,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && (url === '/health' || url === '/')) {
     return sendJson(res, 200, {
       ok: true, service: 'hermes-bridge-win', mode: 'windows-shim-to-wsl-cli',
-      hermes: HERMES_BIN, distro: DISTRO, port: PORT, skills: SKILLS || null
+      hermes: resolvedHermesBin || '(auto-detect on first call)', distro: DISTRO, port: PORT, skills: SKILLS || null
     });
   }
   if (req.method === 'POST' && (url === '/v1/chat/completions' || url === '/chat/completions')) {
@@ -177,7 +196,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log('[hermes-bridge-win] listening on http://' + HOST + ':' + PORT + '/v1/chat/completions');
-  console.log('[hermes-bridge-win] -> wsl.exe -d ' + DISTRO + ' --exec ' + HERMES_BIN);
+  console.log('[hermes-bridge-win] -> wsl.exe -d ' + DISTRO + ' --exec ' + (resolvedHermesBin || '(auto-detect on first call)'));
 });
 server.on('error', e => {
   console.error('[hermes-bridge-win] listen error: ' + e.message);

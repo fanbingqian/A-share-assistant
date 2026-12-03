@@ -1,1 +1,0 @@
-CURL_EXIT=7
