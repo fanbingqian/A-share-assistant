@@ -94,10 +94,13 @@ function appendMsg(role, text, isErr, meta){
   wrap.className = 'msg '+role;
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble'+(isErr?' err':'');
-  // 智能体回复走轻量 Markdown 渲染（转义优先、白名单标签）；用户消息与错误保持纯文本
+  // 智能体回复走轻量 Markdown + 结构化速览渲染（转义优先、白名单标签）；用户消息与错误保持纯文本。
+  // 展示层只识别官方 Hermes 已输出的分段/标签/表格，不改原文、不注入 prompt。
   if(role==='assistant' && !isErr && window.MarkdownLite){
     bubble.classList.add('md-body');
-    bubble.innerHTML = window.MarkdownLite.render(text);
+    bubble.innerHTML = window.MarkdownLite.renderStructured
+      ? window.MarkdownLite.renderStructured(text)
+      : window.MarkdownLite.render(text);
   }else{
     bubble.textContent = text;
   }
@@ -1464,7 +1467,9 @@ async function nfInterpretOne(btn){
     return (answer&&!errMsg) ? {ok:true,answer,meta} : {ok:false,error:errMsg||'智能体未返回内容'};
   };
   const render=(ui,answer,meta)=>{
-    const html=window.MarkdownLite?window.MarkdownLite.render(answer):esc(answer);
+    const html=window.MarkdownLite
+      ? (window.MarkdownLite.renderStructured?window.MarkdownLite.renderStructured(answer):window.MarkdownLite.render(answer))
+      : esc(answer);
     const be=meta&&meta.backend==='hermes-official'?'官方 Hermes（全能力）':'agent-loop';
     const report='<div class="nf-report open">'+
       '<div class="nf-report-head" role="button" tabindex="0" aria-expanded="true">'+
@@ -1483,8 +1488,11 @@ async function nfInterpretOne(btn){
       fb.disabled=true;
       try{
         const r=await post('/api/v2/news-flash/interpret',{mode:'one',item});
-        if(r.ok&&r.text){ slot.innerHTML=(window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text))+
-          '<div class="nf-report-meta">经典解读 · '+esc(r.backend||'')+'</div>'; }
+        if(r.ok&&r.text){
+          const ch=(window.MarkdownLite&&window.MarkdownLite.renderStructured)?window.MarkdownLite.renderStructured(r.text)
+            :(window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text));
+          slot.innerHTML=ch+'<div class="nf-report-meta">经典解读 · '+esc(r.backend||'')+'</div>';
+        }
         else fb.textContent='经典解读也失败：'+(r.error||'无内容');
       }catch(e){ fb.textContent='经典解读失败'; }
     };

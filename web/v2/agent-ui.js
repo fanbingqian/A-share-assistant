@@ -211,10 +211,15 @@
     if (hooks.onTimelineCreated) hooks.onTimelineCreated(timeline);
 
     let text = '', trace = null, meta = null, finished = false;
-    // 智能体回复统一走轻量 Markdown 渲染（与经典模式 appendMsg 同一套，转义优先）
+    // 智能体回复统一走轻量 Markdown + 结构化速览渲染（与经典模式 appendMsg 同一套，转义优先）。
+    // 只做展示层解析，不改写智能体原文、不干预官方 Hermes 的任何能力。
     const paint = (t) => {
-      if (window.MarkdownLite) { bubble.classList.add('md-body'); bubble.innerHTML = window.MarkdownLite.render(t); }
-      else bubble.textContent = t;
+      if (window.MarkdownLite) {
+        bubble.classList.add('md-body');
+        bubble.innerHTML = window.MarkdownLite.renderStructured
+          ? window.MarkdownLite.renderStructured(t)
+          : window.MarkdownLite.render(t);
+      } else bubble.textContent = t;
     };
     const finish = () => {
       if (finished) return; finished = true;
