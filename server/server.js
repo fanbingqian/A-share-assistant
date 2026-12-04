@@ -2521,27 +2521,15 @@ const server = http.createServer(async (req, res) => {
       const it = (body && body.item) || {};
       if (!it.title && !it.desc) { sse('error', { message: '缺少新闻原文' }); res.end(); return; }
       const evidence = newsFlash.itemBlock(it);
-      const sectors = Array.isArray(it.sectors) && it.sectors.length ? it.sectors : newsFlash.hintSectors(it.title, it.desc, it.titleZh);
-      const rel = cal.relatedStocks(sectors);
       const session = hermesStream.safeSession(body.sessionId || ('nfi-' + (it.id || Date.now().toString(36))));
+      // 官方原生工作流：把新闻原文交给官方 Hermes，它自己决定加载什么技能、
+      // 查什么项目数据、是否联网交叉验证、按什么结构输出。这里不注入任何
+      // 人格声明 / 硬规则 / 输出骨架——官方 SOUL.md + 内置技能已是调试好的最佳状态。
       const taskPrompt = [
-        '你是一名独立研判智能体。你拥有官方 Hermes 的全部原生能力：web_search 联网搜索、browser 网页浏览、terminal、file、skills、memory、delegation，以及 MCP 工具 market_modules（可查询本系统的板块/快照/事件/标的/日历等所有数据）。',
-        '请先根据任务自行判断需要哪些证据，主动调用相应工具取证——包括必要时联网搜索交叉验证新闻事实，以及通过 mcp__market_modules__* 查询本系统真实板块数据。不要只依据下面给出的文字作答。',
-        '',
-        '【任务纪律（必须遵守）】',
-        newsFlash.HARD_RULES,
-        '',
-        '【新闻证据（原文，逐字引用，不可编造）】',
+        '【新闻原文】',
         evidence,
         '',
-        '【本系统关联标的（真实数据，逐字引用，禁止新增）】',
-        rel.block || '（关联标的清单不可用）',
-        '',
-        '【输出骨架：六段式单条新闻深度解读】',
-        '一、这是什么事件 / 二、为什么重要：作用机制 / 三、对二级市场的影响判断 / 四、历史同类情形 / 五、板块与标的观察 / 六、证伪条件与风险。',
-        '每个数字、代码、名称都要在取证工具或新闻原文里有出处；联网信息与项目数据要标注来源与时点；查不到就直说，禁止编造。',
-        '',
-        '解读这条新闻：' + String(it.title || '').slice(0, 300)
+        '请解读这条新闻。'
       ].join('\n');
       sse('meta', { phase: 'start', backend: 'hermes-official', sessionId: session, taskKind: 'news-interpret' });
       const result = await hermesStream.run({

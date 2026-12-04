@@ -24,7 +24,8 @@ const { spawn, spawnSync } = require('node:child_process');
 
 const DISTRO = String(process.env.HERMES_WSL_DISTRO || 'Ubuntu');
 const BIN_OVERRIDE = String(process.env.HERMES_BIN || '').trim();
-const SKILLS = String(process.env.HERMES_SKILLS === undefined ? 'market-modules' : process.env.HERMES_SKILLS).trim();
+// 官方原生工作流：技能由 Hermes 自己按需加载（skill_view），这里不预加载、不干预。
+const SKILLS = String(process.env.HERMES_SKILLS === undefined ? '' : process.env.HERMES_SKILLS).trim();
 const TIMEOUT_MS = Number(process.env.HERMES_STREAM_TIMEOUT_MS || 180000);
 const TMP_DIR = path.join(os.tmpdir(), 'gmm-hermes-stream');
 fs.mkdirSync(TMP_DIR, { recursive: true });
