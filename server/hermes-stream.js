@@ -79,10 +79,12 @@ function run(opts = {}) {
     fs.writeFileSync(file, query, { encoding: 'utf8' }); // 无 BOM
 
     // stream-json 走 gateway 路径：不能用 --no-restore-cwd / --in（与会话策略冲突）
+    // --source cli：让会话作为正规 CLI 会话进入官方主会话库（否则 gateway 隔离、
+    // sessions list 看不到）。会话续接用 --continue <名字>，官方原生按名续接。
     const args = [
       '-d', DISTRO, '--exec', bin,
       'chat', '--query-file', toWslPath(file),
-      '--continue', session, '--create-if-missing',
+      '--continue', session, '--create-if-missing', '--source', 'cli',
       '-Q', '--format', 'stream-json'
     ];
     if (skills) args.push('-s', skills);

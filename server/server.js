@@ -2273,12 +2273,15 @@ const server = http.createServer(async (req, res) => {
           }
         }
       } catch (e) { console.warn('[chat-pick-insight]', e.message); }
-      const r = await hermes.chat(config, {
-        messages,
-        context: ctx,
-        task: body.module ? '来源模块：' + String(body.module) : undefined,
-        maxTokens: body.maxTokens || 1400
-      });
+      // 对齐官方原生：走官方 Hermes 全能力会话，零注入（上面预置的 ctx 仅为兼容保留，不再喂给模型）。
+      // 官方自己决定加载技能、查 MCP 项目数据、是否联网；会话用项目 sessionId 续接。
+      const officialSession = hermesStream.safeSession(sid || ('chat-' + Date.now().toString(36)));
+      const hr = await hermesStream.run({ query: question, session: officialSession });
+      const r = {
+        ok: hr.ok, text: hr.text || '', error: hr.error || null,
+        backend: 'hermes-official', sessionId: hr.sessionId || officialSession,
+        elapsedMs: hr.elapsedMs || null, tools: (hr.tools || []).map(x => x.name)
+      };
       // 对话落盘：一问一答追加一行 JSONL，作为经验回流 / 知识抽取的原始流
       try {
         const convFile = CHAT_FILE;
@@ -2972,26 +2975,22 @@ const server = http.createServer(async (req, res) => {
       if (!question) { sse('error', { message: '问题不能为空' }); res.end(); return; }
       const wantedId = String(body.sessionId || '').trim();
       const sid = (wantedId && chatStore.getSession(wantedId)) ? wantedId : (chatStore.getCurrentId() || '');
-      const history = (wantedId && chatStore.getSession(wantedId))
-        ? chatStore.getMessages(wantedId, 12).map(m => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content || '').slice(0, 4000) }))
-        : (Array.isArray(body.history) ? body.history.slice(-12) : []);
-      // 最小上下文提示：agent 按需用工具取数，不把整包快照塞进 prompt
-      let hint = '';
-      try {
-        const snap = snapshot();
-        const ctx = hermes.collectContext(snap);
-        hint = hermes.contextPrefix(ctx).slice(0, 1400);
-      } catch (_) {}
-      const result = await agentLoop.run(config, {
-        question, history, sessionId: sid, contextHint: hint,
+      // 对齐官方原生工作流：会话上下文交给 Hermes 自己的会话管理（--continue 续接），
+      // 项目 sessionId 直接当作官方会话名，续接时同一个名字接上同一段上下文。
+      // 零注入：只把用户问题原文交给官方，它自己决定加载技能、查 MCP 项目数据、是否联网。
+      const officialSession = hermesStream.safeSession(sid || ('chat-' + Date.now().toString(36)));
+      sse('meta', { phase: 'start', backend: 'hermes-official', taskKind: 'chat' });
+      const result = await hermesStream.run({
+        query: String(question).slice(0, 4000), session: officialSession,
         emit: (event, data) => sse(event, data)
       });
+      const backend = 'hermes-official';
+      const tools = (result.tools || []).map(x => x.name);
       // 落盘（与 /api/v2/chat 一致：JSONL 经验流 + SQLite 会话 + 知识库消息流 + 更新事件）
       try {
         const rec = { ts: new Date().toISOString(), module: String(body.module || '对话'),
           question: question.slice(0, 4000), answer: String(result.text || '').slice(0, 8000),
-          backend: result.backend || 'agent-loop', ok: !!result.ok,
-          elapsedMs: result.elapsedMs || null, traceTools: (result.trace && result.trace.tools || []).map(x => x.name) };
+          backend, ok: !!result.ok, elapsedMs: result.elapsedMs || null, traceTools: tools };
         fs.mkdirSync(path.dirname(CHAT_FILE), { recursive: true });
         fs.appendFileSync(CHAT_FILE, JSON.stringify(rec) + '\n', 'utf8');
       } catch (e) { console.warn('[stream-chat-persist]', e.message); }
@@ -2999,23 +2998,22 @@ const server = http.createServer(async (req, res) => {
       try {
         persisted = chatStore.appendTurn(sid, {
           question, answer: String(result.text || ''),
-          module: String(body.module || '对话'), backend: result.backend || 'agent-loop'
+          module: String(body.module || '对话'), backend
         });
       } catch (e) { console.warn('[stream-chat-store]', e.message); }
       try {
         if (result.ok && result.text) knowledge.collectMessage({
           source: 'conversation', module: String(body.module || '对话'),
-          question, answer: String(result.text).slice(0, 8000), backend: result.backend || 'agent-loop',
-          meta: { agentTrace: result.trace || null }
+          question, answer: String(result.text).slice(0, 8000), backend,
+          meta: { officialSessionId: result.sessionId || null, tools }
         });
       } catch (_) {}
       try {
-        if (result.ok) updateFeed.record('chat', '对话记录', '智能体问答落库（工具取证）',
-          '问题「' + String(question).slice(0, 40) + '」· 调用 ' + (result.toolCalls || 0) + ' 次工具 · ' +
-          (result.trace && result.trace.mcpUsed ? '含 MCP' : '本地工具'), 'chat:agent-turn');
+        if (result.ok) updateFeed.record('chat', '对话记录', '智能体问答落库（官方 Hermes 全能力）',
+          '问题「' + String(question).slice(0, 40) + '」· 调用 ' + tools.length + ' 次工具 · 官方原生会话', 'chat:agent-turn');
       } catch (_) {}
       sse('meta', { sessionId: persisted ? persisted.id : sid, sessionTitle: persisted ? persisted.title : null,
-        backend: result.backend, toolCalls: result.toolCalls || 0, elapsedMs: result.elapsedMs });
+        backend, officialSessionId: result.sessionId || null, toolCalls: tools.length, elapsedMs: result.elapsedMs });
       if (!closed && !res.writableEnded) res.end();
     } catch (e) {
       sse('error', { message: e.message });

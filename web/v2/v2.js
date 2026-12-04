@@ -219,7 +219,7 @@ async function sendChat(question, extra){
     const r = await window.AgentUI.sendStream({ question, history: chatHistory, sessionId: currentSessionId||undefined, module, stockCode }, {
       onMeta(m){
         if(m.sessionId) currentSessionId = m.sessionId;
-        if(m.backend) $('#chatBackend').textContent = m.backend && m.backend.indexOf('agent-loop')>=0 ? 'Hermes Agent · 工具取证' : backendLabel(m.backend);
+        if(m.backend) $('#chatBackend').textContent = m.backend==='hermes-official' ? '官方 Hermes · 全能力' : backendLabel(m.backend);
         loadSessions(); updateChatContext();
       }
     });
