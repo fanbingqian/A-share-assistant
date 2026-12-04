@@ -126,6 +126,25 @@ if (Test-Path $cfgPath) {
     $key = [string]$cfg.agent.apiKey
   } catch {}
 }
+if ([string]::IsNullOrWhiteSpace($key) -and !$NonInteractive) {
+  Write-Host ''
+  Write-Host '请输入 DeepSeek API Key（sk- 开头；直接回车可跳过，稍后在界面填写）：'
+  try {
+    $secure = Read-Host -AsSecureString
+    $ptr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+    $typed = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr)
+    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)
+    if (![string]::IsNullOrWhiteSpace($typed)) {
+      $key = $typed.Trim()
+      if ($cfg -and $cfg.agent) {
+        $cfg.agent.apiKey = $key
+        $json = $cfg | ConvertTo-Json -Depth 30
+        [System.IO.File]::WriteAllText($cfgPath, $json, [System.Text.UTF8Encoding]::new($false))
+        Write-Log '✓ 已保存输入的 Key 到本机 config.json（不写日志）'
+      }
+    }
+  } catch {}
+}
 if ([string]::IsNullOrWhiteSpace($key)) {
   Write-Log '! 未配置 DeepSeek API Key，跳过连通性自检。可在界面「设置 → 智能体」填入。'
 } else {
