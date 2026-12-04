@@ -19,11 +19,12 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
-const BUILD = path.join(ROOT, 'dist', 'installer-build');
+// 每次构建用全新目录：避免清理旧目录时触发沙箱的批量删除保护，也避免旧残留混入新包
+const STAMP = Date.now();
+const BUILD = path.join(ROOT, 'dist', 'installer-build-' + STAMP);
 const APP = path.join(BUILD, 'app');
 const SEED = path.join(BUILD, 'hermes-agent');
-// 每次构建用全新目录：避免构建工具清理旧 win-unpacked 时触发沙箱的批量删除保护
-const OUT = path.join(ROOT, 'dist', 'installer-' + Date.now());
+const OUT = path.join(ROOT, 'dist', 'installer-' + STAMP);
 const NODE_EXE = process.execPath;
 const ELECTRON_BUILDER = process.env.ELECTRON_BUILDER ||
   'D:/WorkBuddy/tmp/installer-tools/node_modules/electron-builder/cli.js';
