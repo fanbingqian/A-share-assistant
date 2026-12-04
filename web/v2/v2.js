@@ -878,6 +878,11 @@ async function loadMarket(){
 
 /* ---------------- 新闻快讯：监控概览 / 今日新闻流 / 智能体单条与整体解读 ---------------- */
 let nfData=null, nfKind='all', nfDailyBusy=false;
+/* 单条解读保护：新闻 pulse 会重绘整个新闻流，之前会把正在跑/刚跑完的解读槽一并刷掉。
+   active>0 时暂停重绘；完成后统一重绘并从 cache 回填已生成结果。 */
+let nfInterpretActive=0, nfRenderPending=false;
+const nfInterpretCache=new Map();
+function nfItemKey(it){ return String((it&&it.id)||(it&&it.title)||''); }
 
 function nfItemKind(n){
   if(n.isCompany) return 'company';
@@ -1290,6 +1295,8 @@ document.addEventListener('click', e=>{
 });
 function renderNewsFeed(){
   const box=$('#newsFeedBox'); if(!box||!nfData) return;
+  // 解读进行中只暂存重绘请求，避免把 SSE 结果槽从 DOM 上摘掉导致「跑完没结果」
+  if(nfInterpretActive>0){ nfRenderPending=true; return; }
   const all=nfData.feed||[];
   /* 「金融」「人物/社交」是跨类别的主题筛选（不与政策/公司公告/其他互斥），其余沿用单选分类 */
   const list=nfKind==='all'?all
@@ -1368,6 +1375,15 @@ function renderNewsFeed(){
       '<div class="nf-ai-slot"></div>'+
     '</div>';
   }).join('');
+  // 回填已完成的单条解读，避免刷新/筛选后结果消失
+  $$('.nf-ai-btn', box).forEach(b=>{
+    const key=b.dataset.id||b.dataset.title||'';
+    const cached=key&&nfInterpretCache.get(key);
+    if(!cached) return;
+    const item=b.closest('.nf-item'), slot=item&&item.querySelector('.nf-ai-slot');
+    if(slot) slot.innerHTML=cached.html;
+    const lab=b.querySelector('.nf-ai-label'); if(lab) lab.textContent='重新解读这条';
+  });
 }
 async function loadNewsFlash(){
   const box=$('#newsFeedBox'); if(!box) return;
@@ -1420,6 +1436,9 @@ async function nfInterpretOne(btn){
   if(!slot) return;
   if(btn.classList.contains('loading')) return;
   btn.classList.add('loading');
+  nfInterpretActive++;
+  const nfKey=nfItemKey(item);
+  nfInterpretCache.delete(nfKey);   // 重新解读：先清掉旧结果
   const AU=window.AgentUI||{};
 
   const setupStream=(label)=>{
@@ -1478,6 +1497,7 @@ async function nfInterpretOne(btn){
         '<button type="button" class="nf-fold-btn">收起 ▴</button></div>'+
       '<div class="ai-text nf-report-text md-body">'+html+'</div></div>';
     ui.slot.insertAdjacentHTML('beforeend',report);
+    nfInterpretCache.set(nfKey,{html:report,answer,meta});
     const lab=btn.querySelector('.nf-ai-label'); if(lab) lab.textContent='重新解读这条';
   };
   const classicFallback=async(msg)=>{
@@ -1491,7 +1511,9 @@ async function nfInterpretOne(btn){
         if(r.ok&&r.text){
           const ch=(window.MarkdownLite&&window.MarkdownLite.renderStructured)?window.MarkdownLite.renderStructured(r.text)
             :(window.MarkdownLite?window.MarkdownLite.render(r.text):esc(r.text));
-          slot.innerHTML=ch+'<div class="nf-report-meta">经典解读 · '+esc(r.backend||'')+'</div>';
+          const fallbackHtml=ch+'<div class="nf-report-meta">经典解读 · '+esc(r.backend||'')+'</div>';
+          slot.innerHTML=fallbackHtml;
+          nfInterpretCache.set(nfKey,{html:fallbackHtml,answer:r.text,meta:{backend:r.backend}});
         }
         else fb.textContent='经典解读也失败：'+(r.error||'无内容');
       }catch(e){ fb.textContent='经典解读失败'; }
@@ -1511,7 +1533,15 @@ async function nfInterpretOne(btn){
   }catch(err){
     await classicFallback('解读失败：'+(err.message||err));
   }
-  finally{ btn.classList.remove('loading'); }
+  finally{
+    btn.classList.remove('loading');
+    nfInterpretActive=Math.max(0,nfInterpretActive-1);
+    // 解读期间若有 news-pulse 触发过重绘，等最后一个解读结束后统一刷新并回填缓存结果
+    if(nfInterpretActive===0 && nfRenderPending){
+      nfRenderPending=false;
+      renderNewsFeed();
+    }
+  }
 }
 /* 今日整体解读 */
 async function nfInterpretDaily(){
