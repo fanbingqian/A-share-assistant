@@ -1,7 +1,7 @@
 {
   "name": "global-market-monitor",
   "productName": "GlobalMarketMonitor",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "全球市场监测与 A 股智能复盘系统（桌面端）",
   "main": "desktop/main.js",
   "private": true,
@@ -12,6 +12,8 @@
     "serve": "node server/server.js",
     "build:desktop": "node scripts/build-desktop.js",
     "prepare:portable": "node scripts/prepare-portable.js",
+    "build:installer": "node scripts/build-installer.js",
+    "security:scan": "node scripts/scan-secrets.js",
     "shortcuts": "node scripts/install-shortcuts.js",
     "shortcuts:remove": "node scripts/install-shortcuts.js --uninstall",
     "preview": "node scripts/generate-preview.js"

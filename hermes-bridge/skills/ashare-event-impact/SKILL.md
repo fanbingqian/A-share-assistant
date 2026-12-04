@@ -42,7 +42,7 @@ metadata:
 
 Windows：`D:\WorkBuddy\projects\GlobalMarketMonitor\data\`
 
-WSL：`/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/`
+WSL：路径不固定；用 `find /mnt -path '*/data/agent-perception/manifest.json' 2>/dev/null | head -1 | xargs dirname` 定位快照目录，再取 `../` 即为 `data/`。
 
 | 文件 | 内容 | 用途 |
 |---|---|---|

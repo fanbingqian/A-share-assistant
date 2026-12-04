@@ -22,13 +22,13 @@ metadata:
 
 ## 数据位置
 
-快照目录（Windows 路径）：
+快照目录**不固定在某个盘符**：Windows 侧由环境变量 `ASHARE_DATA_DIR` 或安装目录决定，
+WSL 侧路径会写进 `manifest.json` 的 `wslPath` 字段。定位方式（按顺序）：
 
-`D:\WorkBuddy\projects\GlobalMarketMonitor\data\agent-perception\`
-
-WSL 内路径（Hermes 所在环境）：
-
-`/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception/`
+1. 若设置了 `ASHARE_DATA_DIR`，直接用它；
+2. 否则在 WSL 里找 manifest：`find /mnt -path '*/data/agent-perception/manifest.json' 2>/dev/null | head -1`，
+   取其所在目录；`manifest.wslPath` 是更权威的当前路径；
+3. 都找不到就直说「快照不可用」，不要猜路径、不要编造数字。
 
 文件清单：
 
@@ -49,8 +49,9 @@ WSL 内路径（Hermes 所在环境）：
 1. 先用终端工具读取需要的 JSON，例如：
 
    ```bash
-   cat /mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception/manifest.json
-   cat /mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception/market.json
+   SNAP="$(find /mnt -path '*/data/agent-perception/manifest.json' 2>/dev/null | head -1 | xargs dirname)"
+   cat "$SNAP/manifest.json"
+   cat "$SNAP/market.json"
    ```
 
 2. 只读取与问题相关的文件，不要一次读完所有文件。

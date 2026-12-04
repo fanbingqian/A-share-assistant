@@ -36,13 +36,11 @@ event deduplication（事件去重）、cited digest（带出处摘要）；引�
 
 候选集（Node 后端每小时自动重建，也可由页面「智能体筛选」按钮触发）：
 
-- Windows：`D:\WorkBuddy\projects\GlobalMarketMonitor\data\agent-perception\news-candidates.json`
-- WSL：`/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception/news-candidates.json`
+- WSL：先定位快照目录 `SNAP="$(find /mnt -path '*/data/agent-perception/manifest.json' 2>/dev/null | head -1 | xargs dirname)"`，再读 `$SNAP/news-candidates.json`；`manifest.wslPath` 是权威路径。
 
 结果写回（**唯一允许写入的文件**）：
 
-- Windows：`D:\WorkBuddy\projects\GlobalMarketMonitor\data\agent-perception\news-triage.json`
-- WSL：`/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception/news-triage.json`
+- WSL：`$SNAP/news-triage.json`（与候选集同一目录）
 
 先读 `manifest`-式字段：`generatedAt`、`recall.scannedTotal`、`recall.returned`、
 `candidates[]`、`sectorBias[]`。候选超过 24 小时要说明「候选集可能过期」。

@@ -36,12 +36,12 @@ Hermes 核心智能体 — 安装状态与运维手册
 
 Q: 桥接掉了 / 状态变黄怎么办？
 A: 重新跑一次修复脚本（幂等，会自动同步 key + 重启服务）：
-     bash /mnt/d/WorkBuddy/projects/GlobalMarketMonitor/hermes-bridge/setup-wsl2.sh
+     bash <项目目录>/hermes-bridge/setup-wsl2.sh
    或只重启桥接：
      systemctl --user restart hermes-bridge.service
 
 Q: 怎么看桥接日志？
-A: tail -f /mnt/d/WorkBuddy/projects/GlobalMarketMonitor/hermes-bridge/bridge-systemd.log
+A: tail -f <项目目录>/hermes-bridge/bridge-systemd.log
 
 Q: 怎么看 Hermes 自身日志？
 A: tail -f ~/.hermes/logs/gateway.log

@@ -3,7 +3,8 @@
 # 在 WSL2 (Ubuntu) 里安装/修复官方 Hermes Agent + 配 DeepSeek + 常驻桥接
 #
 # 运行（在 WSL Ubuntu 终端，或由 Agent 通过 wsl.exe 调用）：
-#   bash /mnt/d/WorkBuddy/projects/GlobalMarketMonitor/hermes-bridge/setup-wsl2.sh
+#   bash setup-wsl2.sh
+# 路径默认由脚本所在位置推导，也可用 PROJECT_ROOT / WIN_CONFIG 环境变量覆盖。
 #
 # 本脚本是 2026-11-21 实战验证后的可靠版本，修复了三个坑：
 #   1) key 必须从 Windows config.json 同步到 .env 和 config.yaml 两处
@@ -15,8 +16,9 @@
 set -euo pipefail
 
 PORT="${PORT:-8765}"
-BRIDGE_DIR="/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/hermes-bridge"
-WIN_CONFIG="/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/config.json"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BRIDGE_DIR="${PROJECT_ROOT:-$(dirname "$SCRIPT_DIR")}/hermes-bridge"
+WIN_CONFIG="${WIN_CONFIG:-${PROJECT_ROOT:-$(dirname "$SCRIPT_DIR")}/data/config.json}"
 HERMES_DIR="$HOME/.hermes"
 HERMES_BIN="$HERMES_DIR/hermes-agent/.hermes/bin/hermes"
 

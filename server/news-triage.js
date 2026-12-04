@@ -17,6 +17,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { toWslPath } = require('./wsl-path');
 
 const PERCEPTION = path.join(__dirname, '..', 'data', 'agent-perception');
 const F_CANDIDATES = path.join(PERCEPTION, 'news-candidates.json');
@@ -93,7 +94,7 @@ function build(ctx = {}) {
     },
     sectorBias: (pulse.sectors || []).slice(0, 8).map(s => ({ sector: s.sector, score: s.score, direction: s.direction })),
     outputPath: 'data/agent-perception/news-triage.json',
-    outputPathWSL: '/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception/news-triage.json',
+    outputPathWSL: toWslPath(F_TRIAGE),
     candidates,
     disclaimer: '候选集来自真实新闻抓取 + 确定性规则召回；不含任何模型生成内容。'
   };

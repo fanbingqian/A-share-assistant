@@ -17,6 +17,7 @@ const cal = require('./calendar');
 const knowledge = require('./knowledge');
 const predictions = require('./predictions');
 const eventStudy = require('./event-study');
+const { toWslPath } = require('./wsl-path');
 
 const OUT = path.join(__dirname, '..', 'data', 'agent-perception');
 const FILES = ['market', 'sectors', 'picks', 'calendar', 'event-study', 'knowledge', 'predictions'];
@@ -68,7 +69,7 @@ function refresh() {
     // 每个文件的真实生成时点：治愈「manifest 是当前时间、但 picks 停在昨天」的时效错配。
     // 智能体据此判断数据新旧，而不是被 manifest.generatedAt 误导。
     fileTimes: Object.fromEntries(FILES.map(n => [n, (payload[n] && payload[n].generatedAt) || null])),
-    wslPath: '/mnt/d/WorkBuddy/projects/GlobalMarketMonitor/data/agent-perception',
+    wslPath: toWslPath(OUT),
     note: 'Hermes 技能 market-modules 按需读取；快照为程序计算结果，不是买卖建议。'
   };
   // 登记联动文件（news-candidates / news-triage 由各自模块写，这里只补清单与时点）

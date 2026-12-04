@@ -245,6 +245,29 @@ npm run shortcuts                         # 可选：创建桌面与开始菜单
 
 ---
 
+## 一·D-2、一键安装包（v2.1.0 起，内嵌 Hermes Agent）
+
+Releases 里的 `A股助手-Setup-2.1.0.exe` 是**带环境预检的安装包**，适合全新电脑：
+
+1. 双击安装包 → 选择安装目录（默认 `C:\Users\<你>\AppData\Local\Programs\A股助手`，也可改到 D 盘）→ 下一步。
+2. 安装过程会**自动依次检查**并补齐：
+   - Windows 10 1809 / Windows 11 x64；
+   - **WSL**：未启用则自动执行 `wsl --install -d Ubuntu`（必要时弹 UAC；若提示需重启，重启后重新运行安装包即可继续）；
+   - **Ubuntu 发行版**：未安装则自动安装；
+   - **Hermes Agent**：未安装则优先用安装包**内嵌的 Hermes 源码**作为离线种子，调用官方安装脚本完成 uv / Python / 依赖安装；内嵌种子不可用时回退官方 GitHub 源；
+   - **DeepSeek API Key**：从 `resources\app\data\config.json` 读取，同步到 WSL 内 Hermes 的 `.env` 与 `config.yaml`，并做一次连通性自检。
+3. 安装结束自动创建桌面与开始菜单快捷方式，双击即可使用。全程日志在 `resources\app\data\install-log.txt`，状态在 `install-status.txt`。
+
+**隐私**：安装包内的 `data/config.json` 已清空 `agent.apiKey`，不含任何持仓、日历、日志或缓存。Hermes 的密钥只写进当前用户的 WSL 家目录，不写回仓库。若你不想自动装 WSL，仍可使用上一节的免安装 zip，智能体会降级为 Node 直连 DeepSeek。
+
+> 构建方式（开发者）：先准备 `electron-builder`（本项目未把它列入依赖，构建脚本默认从 `D:/WorkBuddy/tmp/installer-tools` 读取，可用 `ELECTRON_BUILDER` 环境变量覆盖），再运行：
+> ```bash
+> npm run security:scan           # 上传前确认无密钥泄露
+> HERMES_SOURCE="D:/hermes-agent-forAI-Hel2" node scripts/build-installer.js
+> ```
+
+---
+
 ## 一·E、设置页「智能体连通性检测」怎么看（2026-11-25）
 
 「设置 → 智能体大模型 → 发起连通性检测」会向两条后端各发一次真实最小请求（约 16 token）：
