@@ -247,9 +247,15 @@ npm run shortcuts                         # 可选：创建桌面与开始菜单
 
 ## 一·D-2、一键安装包（v2.1.0 起，内嵌 Hermes Agent）
 
-Releases 里的 `A股助手-Setup-2.1.0.exe` 是**带环境预检的安装包**，适合全新电脑：
+Releases 的 v2.1.0 是**带环境预检的安装包**，适合全新电脑。
 
-1. 双击安装包 → 选择安装目录（默认 `C:\Users\<你>\AppData\Local\Programs\A股助手`，也可改到 D 盘）→ 下一步。
+> 当前网络环境无法一次上传 154 MB 的 exe，发布页把它拆成了 39 个 4 MB 分片。**先下载发布页里唯一的小脚本 `download-and-install.ps1`**，放到任意文件夹后运行：
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File .\download-and-install.ps1
+> ```
+> 脚本会自动下载全部分片、合并、校验 SHA256（`499a2ef3…bad2`）并启动安装。
+
+1. 安装包启动后 → 选择安装目录（默认 `C:\Users\<你>\AppData\Local\Programs\A股助手`，也可改到 D 盘）→ 下一步。
 2. 安装过程会**自动依次检查**并补齐：
    - Windows 10 1809 / Windows 11 x64；
    - **WSL**：未启用则自动执行 `wsl --install -d Ubuntu`（必要时弹 UAC；若提示需重启，重启后重新运行安装包即可继续）；
